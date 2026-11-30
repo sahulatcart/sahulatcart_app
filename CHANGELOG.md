@@ -2,6 +2,79 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-11-30 — Fix: the message meter never counted (migration 0021). Also: Tech Provider approved; all three services found down
+
+Branch `fix/usage-meter-sql`. **Migration 0021 must be applied by the owner** (`npm run db:migrate`). No
+backend change and no redeploy is needed for the fix itself.
+
+**The bug.** `bump_message_usage()` (0011, M5) failed on every call since 2026-10-13 with
+`column reference "merchant_id" is ambiguous`. `bumpUsage()` logs a warning and returns null by design
+(a meter failure must not fail a send), so nothing looked broken: sends worked and the dashboard card
+said 0 of 1,000. `message_usage` stayed empty, which also switched off everything that reads it: the
+80% and 100% notices, `afterFreeQuota: handoff`, and the daily AI cap (`chargeLlmCall()` got null and
+never refused). First seen in the logs on 2026-11-03 beside the appsecret_proof failure, and left open.
+
+**The cause.** `returns table(merchant_id uuid, outbound_count int, …)` makes every output column a
+PL/pgSQL variable for the whole body. The column list of `on conflict (merchant_id, phone_number_id,
+period_month)` is parsed as column references, so Postgres could not tell the column from the variable.
+The insert's own column list and the `set` targets are names, not expressions, and every other
+reference was qualified, which is why only that one line failed. `create_merchant_for_user()` has the
+same `returns table(merchant_id, …)` shape and works: every reference in it is qualified and it has no
+`on conflict`.
+
+**The fix** is one line, `#variable_conflict use_column`, in a `create or replace` (0021). Same
+signature and same returned columns, so `usage.ts` and the JS twin in `fake-db.ts` are untouched.
+
+**Why nobody saw it.** The suite never runs the SQL: the fake DB's twin is plain JS and has no such
+problem. CLAUDE.md said "the SQL itself is tested in Postgres", which for 0011 was not true.
+
+**How it was checked.** A throwaway cluster from the Mac's own Postgres 18 binaries (steps now in
+db/README.md), a short prelude standing in for Supabase, then all 21 migrations applied in order, each
+in one transaction as `migrate.mjs` does. Before 0021 the call fails with the production error. After
+it: the first bump creates the row, later ones add to it, the AI counter restarts when the Karachi day
+changes, a new month is a new row, an unknown number writes nothing, 40 calls at once total exactly 40,
+and `service_role` may call it while `anon` and `authenticated` may not. Two traps on the way:
+- **Port 54329 was already another project's local Postgres** (`~/.sahulaterp-localdb`). The first
+  start failed with "Address already in use"; a psql pointed at that port would have run this repo's
+  migrations into that database. Check `lsof -iTCP:<port>` and `show data_directory` before running
+  anything.
+- "permission denied for table whatsapp_numbers" as `service_role` was the scratch cluster, not a
+  second bug: Supabase grants `service_role` every table in `public` by default and a plain cluster
+  does not.
+
+**Guard.** `backend/src/test-support/migrations.test.ts` reads the migrations as text and fails when a
+`returns table` PL/pgSQL function names one of its output columns in an `on conflict (…)` target
+without the directive (the last definition of each function wins). It fails without 0021 and passes
+with it. It catches this one mistake only. Suite: 48 files, 536 tests.
+
+**Not changed.** No data to repair: the table is empty and counting starts at the first message after
+0021. From then the quota notices, the after-quota handoff and the daily AI cap (default 2,000) work for
+the first time; none of them has ever fired in production.
+
+### Meta: App Review approved, Sahulatcart is a Tech Provider
+
+Checked 2026-11-30 in the owner's Chrome. Submitted 2026-11-11, approved **2026-11-28**:
+`whatsapp_business_messaging`, `whatsapp_business_management` and `public_profile` all "Approved"; the
+onboarding page reads "Congratulations! You are now a Tech Provider", 2 of 2 steps complete; "Data
+access renewal is complete" the same day; 0 required actions. Merchants can now connect their own
+numbers through Embedded Signup. Before the first real shop: Gemini billing (or the provider switch),
+one real test connect, and a decision on sign-up, which is still open to everyone from the review.
+
+### Found while checking: all three Railway services are down
+
+`railway logs` returned nothing, which led here: `/healthz`, the portal's `/login` and
+`www.sahulatcart.com` all answer Railway's edge 404 `{"message":"Application not found"}`.
+`railway deployment list` shows only REMOVED and SKIPPED for every service (last real backend deploy
+2026-11-18, nothing since), and `railway status --json` shows `"plan": "trial"` and
+`deploymentStopped: true` on all three. All three stopping together points at the account (trial
+credit or trial period over) and not at a build. That is not confirmed; the dashboard will say.
+**Nothing was redeployed**: a redeploy cannot fix an account stop, and PITFALLS says read first. When it
+went down is unknown; it was up on 2026-11-18. While it is down the bot answers nobody, Meta's webhooks
+fail and the website Meta verified is unreachable.
+
+**Open.** Owner: look at the Railway dashboard, restore the plan, redeploy the three services, apply
+0021. Then confirm `/healthz` uptime, a "hi" to the test number, and a row in `message_usage`.
+
 ## 2026-11-18 — Fix: the bot took 50 s+ to reply (slow Gemini model, no time limit on AI calls)
 
 Branch `fix/slow-bot-replies`. Reported by the owner: "the bot is taking too long to reply, more than

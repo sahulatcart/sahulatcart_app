@@ -19,6 +19,34 @@ psql "$SUPABASE_DB_URL" -f db/migrations/0002_rls_and_auth_hook.sql
 ```
 (We can switch to the Supabase CLI migration workflow once the project is created.)
 
+## Trying SQL in a scratch Postgres
+
+The backend's tests run JS twins of the SQL functions, never the SQL. A function that Postgres
+refuses passes the whole suite (0011's `bump_message_usage()` did, for six weeks). Before a new
+function ships, run it in a throwaway cluster. The Mac has the binaries in `/Library/PostgreSQL/18/bin`:
+
+```bash
+B=/Library/PostgreSQL/18/bin; D=$(mktemp -d); PORT=55461
+lsof -nP -iTCP:$PORT -sTCP:LISTEN && echo "port in use, pick another"   # 54329 is another project's database
+$B/initdb -D $D/pg -U postgres --auth=trust >/dev/null
+$B/pg_ctl -D $D/pg -l $D/pg.log -o "-p $PORT -c listen_addresses=127.0.0.1 -c unix_socket_directories=''" -w start
+q() { $B/psql -h 127.0.0.1 -p $PORT -U postgres -v ON_ERROR_STOP=1 -q "$@"; }
+q -d postgres -Atc "show data_directory"      # must print $D/pg before anything else runs
+q -d postgres -c "create database sk"
+# What Supabase provides and a plain cluster lacks:
+q -d sk <<'SQL'
+create role anon nologin; create role authenticated nologin;
+create role service_role nologin bypassrls; create role supabase_auth_admin nologin;
+create schema auth;
+create table auth.users (id uuid primary key default gen_random_uuid(), email text, email_confirmed_at timestamptz);
+grant usage on schema public to anon, authenticated, service_role;
+SQL
+for f in db/migrations/*.sql; do q -d sk -1 -f "$f" || break; done
+q -d sk -c "grant all on all tables in schema public to service_role"   # Supabase does this by default
+# … call the function as each role (`set role service_role;`), then:
+$B/pg_ctl -D $D/pg -m fast stop && rm -rf $D
+```
+
 ## After applying 0002 — enable the auth hook (one-time, required)
 Supabase Dashboard → **Authentication → Hooks → Custom Access Token** →
 select `public.custom_access_token_hook`. Without this, JWTs carry no `merchant_id`
