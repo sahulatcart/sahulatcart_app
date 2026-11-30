@@ -92,7 +92,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **47 files, 532 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **48 files, 536 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -108,7 +108,9 @@ values are fake on purpose — a test must never reach the real database, WhatsA
 intents in, replies and DB rows out, over [test-support/fake-db.ts](backend/src/test-support/fake-db.ts),
 an in-memory stand-in for the Supabase query builder. The fake implements only the builder calls the
 order flow uses — a new call (`.or()`, `.range()`, …) needs adding there — and its RPCs are JS twins
-of the SQL in migrations 0006/0008. Change one, change the other; the SQL itself is tested in Postgres.
+of the SQL in migrations 0006/0008. Change one, change the other. **This suite never runs the SQL**: try a new function in a scratch
+Postgres before it ships (db/README.md, "Trying SQL in a scratch Postgres").
+`test-support/migrations.test.ts` only reads the migration files for one known mistake.
 
 ### Database
 
@@ -133,6 +135,11 @@ RLS stays on as defence in depth. Two rules follow for every new migration:
 - New **functions** are not: Postgres grants `EXECUTE` to `PUBLIC` globally and that cannot be revoked
   per schema. End every new function with `revoke execute on function … from public, anon, authenticated;`
   (see 0006) or anyone can call it through `/rest/v1/rpc`.
+- **In a PL/pgSQL function that `returns table(…)`, every output column is a variable in the body.**
+  Qualify each column reference, and if the function has an `on conflict (…)` target (which cannot be
+  qualified) start the body with `#variable_conflict use_column`. 0011 did not, so
+  `bump_message_usage()` failed on every call ("column reference "merchant_id" is ambiguous") and the
+  meter counted nothing for six weeks, silently, because the caller only logs a warning (fixed in 0021).
 
 **Order numbers** come from `next_order_number()`, an atomic per-merchant counter (0006, live since
 2026-09-29). If it can't allocate a number, checkout stops rather than guessing one.
@@ -297,7 +304,8 @@ template is **always** charged. So:
 ### The message meter and the AI budget (M5, since 2026-10-13)
 
 [lib/usage.ts](backend/src/lib/usage.ts). One `message_usage` row per number per month (migration
-**0011**), bumped by the atomic RPC `bump_message_usage()` from three places: every **successful**
+**0011**; **0021** repairs the function, which failed on every call until it is applied), bumped by
+the atomic RPC `bump_message_usage()` from three places: every **successful**
 send in `client.ts`, every inbound in `webhook.ts`, and every AI call through `chargeLlmCall()`.
 - `FREE_QUOTA` is 1,000. Crossing 80% and 100% writes one `system` notification each.
   `GET /api/v1/admin/usage` (`routes/usage.ts`) is what the dashboard card, the inbox "paid" badge
@@ -775,7 +783,10 @@ gradient paints as solid blocks. `admin/components/Wordmark.tsx` does the split 
 ## Legal pages and Meta Tech Provider status
 
 `site/` carries `terms.html`, `privacy.html`, `data-deletion.html`, `about.html` and `support.html`,
-written against Meta's actual Tech Provider obligations rather than a generic template. If you edit
+written against Meta's actual Tech Provider obligations rather than a generic template.
+**Status: approved.** Business verification 2026-11-02, app live 2026-11-03, App Review approved
+2026-11-28 (advanced access for `whatsapp_business_messaging` and `whatsapp_business_management`), so
+merchants can connect their own numbers through Embedded Signup. If you edit
 them, these points are load-bearing and were put there for a reason:
 
 - **Controller/processor split.** For buyer data the merchant is controller, we are processor. For
