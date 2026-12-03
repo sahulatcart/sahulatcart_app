@@ -1,7 +1,9 @@
-import { BotIntent, type Lang } from '@app/shared';
+import { BotIntent } from '@app/shared';
 import { loadConfig } from '../config';
 import { logger } from '../lib/logger';
-import { historyBlock, replySpecToPrompt } from './prompts';
+import { type CallLimits, COMPOSE_LIMITS, MEDIA_LIMITS, SLOW_CALL_MS, TEXT_LIMITS } from './limits';
+import { toClassification, toDelivery } from './parse';
+import { classifyPrompt, deliveryPrompt, describeImagePrompt, replySpecToPrompt, TRANSCRIBE_PROMPT } from './prompts';
 import {
   type ClassifyContext,
   type Classification,
@@ -20,26 +22,7 @@ interface GeminiResp {
   error?: { message?: string; code?: number };
 }
 
-/**
- * Time limits for one AI call. Before 2026-11-18 there were none: `gemini-3.5-flash` (served as
- * 3.6-flash) took 19-98 s per call, and two calls per reply kept a buyer waiting 50 s+; newer
- * flash models answered 503 "high demand" after 80-95 s, which the retries would have repeated.
- * Past the deadline the caller's "AI down" path runs: compose ships the template, classify hands off.
- */
-export interface CallLimits {
-  retries?: number;
-  /** One HTTP attempt is abandoned after this long. */
-  attemptMs?: number;
-  /** The whole call, retries and waits included, gives up after this long. */
-  deadlineMs?: number;
-}
-const TEXT_LIMITS = { attemptMs: 10_000, deadlineMs: 15_000 };
-/** A reply has a safe template to fall back on, so it waits less than the classifier. */
-const COMPOSE_LIMITS = { attemptMs: 8_000, deadlineMs: 8_000 };
-/** Voice notes and photos upload media with the prompt and legitimately take longer. */
-const MEDIA_LIMITS = { attemptMs: 25_000, deadlineMs: 30_000 };
-/** A call slower than this is logged, so the next slowdown shows up in the logs on its own. */
-const SLOW_CALL_MS = 5_000;
+export type { CallLimits } from './limits';
 
 export async function callGemini(
   body: unknown,
@@ -142,60 +125,20 @@ const CLASSIFY_SCHEMA = {
 
 export class GeminiClient implements LlmClient {
   async classify(text: string, ctx: ClassifyContext): Promise<Classification> {
-    const sys =
-      `You classify a Pakistani shopper's WhatsApp message for a shop bot. ` +
-      `Catalog products: ${ctx.productNames.join(', ') || '(none)'}. ` +
-      `Return the intent, the product they refer to (productQuery, match to catalog if possible), ` +
-      `quantity, any price they OFFER in rupees (offerRupees, number only; null if none), ` +
-      `offerScope ("total" if the price is for ALL units together, "per_unit" if it is per piece; null when no offer), and language. ` +
-      `Roman Urdu examples: "kitnay ka hai"=ask_price, "2000 me do"=make_offer offerRupees 2000 offerScope per_unit, ` +
-      `"2 shirts 3000 me de do"=make_offer quantity 2 offerRupees 3000 offerScope total, ` +
-      `"3 caps, 500 per piece"=make_offer quantity 3 offerRupees 500 offerScope per_unit, ` +
-      `"ye wala do"=add_to_order, "theek hai"/"kr lo yr"/"chalo done"=accept, "nahi mehnga hai"=reject, "cash on delivery"=choose_cod, ` +
-      `"ye cotton hai?"/"size kya hai"/"kaunse colors hain"=ask_product_info, ` +
-      `"photo dikhao"/"tasveer bhejo"=ask_photo, ` +
-      `"return policy kya hai"/"delivery kitne din"/"dukaan kahan hai"/"timing kya hai"=ask_shop_info, ` +
-      `"bandh karo"=stop. Message: "${text.replace(/"/g, "'")}"` + historyBlock(ctx.history);
     const raw = await callGemini({
-      contents: [{ parts: [{ text: sys }] }],
+      contents: [{ parts: [{ text: classifyPrompt(text, ctx) }] }],
       generationConfig: { temperature: 0, maxOutputTokens: 200, responseMimeType: 'application/json', responseSchema: CLASSIFY_SCHEMA, ...noThinking() },
     });
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return { intent: 'out_of_scope', productQuery: null, quantity: null, offerPaisa: null, offerScope: null, language: 'roman_urdu' };
-    }
-    const intent = (BotIntent as readonly string[]).includes(parsed.intent as string)
-      ? (parsed.intent as BotIntent)
-      : 'out_of_scope';
-    const offerRupees = typeof parsed.offerRupees === 'number' ? parsed.offerRupees : null;
-    return {
-      intent,
-      productQuery: typeof parsed.productQuery === 'string' ? parsed.productQuery : null,
-      quantity: typeof parsed.quantity === 'number' ? Math.round(parsed.quantity) : null,
-      offerPaisa: offerRupees != null && offerRupees > 0 ? Math.round(offerRupees) * 100 : null,
-      offerScope: parsed.offerScope === 'total' || parsed.offerScope === 'per_unit' ? parsed.offerScope : null,
-      language: (['roman_urdu', 'english', 'urdu'].includes(parsed.language as string) ? parsed.language : 'roman_urdu') as Lang,
-    };
+    return toClassification(raw);
   }
 
   /** Throws LlmUnavailableError when the AI is down, so the caller can hand off instead of re-asking forever. */
   async extractDelivery(text: string, history?: string[]): Promise<DeliveryDetails> {
     const raw = await callGemini({
-      contents: [{ parts: [{ text:
-        `Extract delivery details from this Pakistani customer's WhatsApp message. ` +
-        `Return name (person's name), address (house/street), area (locality/mohalla), city, phone if present, else null. ` +
-        `Message: "${text.replace(/"/g, "'")}"` + historyBlock(history) }] }],
+      contents: [{ parts: [{ text: deliveryPrompt(text, history) }] }],
       generationConfig: { temperature: 0, maxOutputTokens: 200, responseMimeType: 'application/json', responseSchema: DELIVERY_SCHEMA, ...noThinking() },
     });
-    try {
-      const p = JSON.parse(raw) as Record<string, unknown>;
-      const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
-      return { name: str(p.name), address: str(p.address), area: str(p.area), city: str(p.city), phone: str(p.phone) };
-    } catch {
-      return { name: null, address: null, area: null, city: null, phone: null }; // unparseable → ask again
-    }
+    return toDelivery(raw); // unparseable → every field null → ask again
   }
 
   async compose(spec: ComposedSpec, ctx: ComposeContext): Promise<string> {
@@ -213,11 +156,7 @@ export class GeminiClient implements LlmClient {
     try {
       const raw = await callGemini({
         contents: [{ parts: [
-          { text:
-            `Transcribe this WhatsApp voice note from a Pakistani customer. It is most likely Urdu, ` +
-            `Punjabi, or mixed Urdu-English. Write the transcription in Roman Urdu (Latin letters), ` +
-            `keeping numbers as digits (e.g. "do sau" stays "200" if they mean a price, else write words as spoken). ` +
-            `Output ONLY the transcription text, nothing else. If the audio is silent or unintelligible, output exactly: [unintelligible]` },
+          { text: TRANSCRIBE_PROMPT },
           { inline_data: { mime_type: mime, data: data.toString('base64') } },
         ] }],
         generationConfig: { temperature: 0, maxOutputTokens: 300, ...noThinking() },
@@ -236,11 +175,7 @@ export class GeminiClient implements LlmClient {
     try {
       const raw = await callGemini({
         contents: [{ parts: [
-          { text:
-            `This is a product photo of "${productName}" sold by a Pakistani shop on WhatsApp. ` +
-            `Write a short, appealing product description in Roman Urdu (Latin letters), 2-3 sentences: ` +
-            `what it is, material/colour/style you can SEE, and who it suits. ` +
-            `Do NOT invent a price, brand, or size. Output only the description text.` },
+          { text: describeImagePrompt(productName) },
           { inline_data: { mime_type: mime, data: data.toString('base64') } },
         ] }],
         generationConfig: { temperature: 0.4, maxOutputTokens: 200, ...noThinking() },

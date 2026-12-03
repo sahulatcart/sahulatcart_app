@@ -92,7 +92,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **48 files, 536 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **49 files, 558 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -457,10 +457,30 @@ All language understanding and generation funnels through this one interface, wi
 entirely outside it. `compose` never gets free rein — it is handed a structured `ReplySpec` (a
 discriminated union of ~20 reply kinds) and only phrases it.
 
-**Gotcha:** the spec docs describe "Claude" as the bot brain and `@anthropic-ai/sdk` is a dependency, but
-**Gemini is the default and only implemented provider**. `getLlmClient()` throws
-`'Anthropic client not implemented yet'` if `LLM_PROVIDER=anthropic`. Check
-[llm/index.ts](backend/src/llm/index.ts) before assuming Anthropic is wired up.
+**Two providers, chosen by `LLM_PROVIDER`** (since 2026-12-03; [llm/index.ts](backend/src/llm/index.ts)):
+- `gemini` (the default, and what production runs until the variable is changed): Gemini for everything.
+- `anthropic`: Claude ([llm/anthropic.ts](backend/src/llm/anthropic.ts), model `ANTHROPIC_MODEL`, default
+  `claude-haiku-5-5`) for intent, replies, addresses and product photos. **Claude takes no audio**, so
+  voice notes still go to Gemini and `GEMINI_API_KEY` must stay set; without it a voice note is stored
+  untranscribed. Production refuses to boot with `LLM_PROVIDER=anthropic` and no `ANTHROPIC_API_KEY`.
+
+Rules that are easy to break:
+- **The prompts, parsers and time limits are shared** (`prompts.ts`, `parse.ts`, `limits.ts`). A provider's
+  client holds only its API call. Change wording in one place, never per provider.
+- **Thinking is switched off per model, and the wrong setting is a 400 on every call**:
+  `claudeThinking()` sends `disabled` to Haiku 5.5, `between_tools` to Sonnet 5.5 (it refuses
+  `disabled`) and nothing to Opus 5.5 or Fable (they always think; `effort: low` is the only control).
+  The same trap as Gemini's `thinkingFor()`. A new model needs a line there before `ANTHROPIC_MODEL` changes.
+- **No `temperature`** on Claude calls: Haiku 5.5 answers 400 to any non-default value.
+- **JSON answers use structured outputs** (`output_config.format`). Every object needs
+  `additionalProperties: false`, and a nullable field is `anyOf: [..., { type: 'null' }]`. Gemini's
+  `nullable: true` is not JSON Schema and is refused, so the two clients keep separate schemas.
+- **A refusal (`stop_reason: 'refusal'`) and an answer cut off at `max_tokens` are failures**, like a
+  timeout: `LlmUnavailableError`, so classify hands the chat over and compose ships the template.
+- **Inference is pinned to the US** (`inference_geo: 'us'`, 1.1x the token price) because the privacy
+  policy's sub-processor table says "USA" for Anthropic. Remove one only with the other.
+- `anthropic.test.ts` stubs the global `fetch` with real `Response`
+  objects; the client looks `fetch` up per call for that reason.
 
 ### Admin API and portal
 
@@ -853,6 +873,11 @@ DNS TXT is the only verification method those support, so there is no backup met
   Solution Data being used to train or improve any ML/AI system. **Billing must be enabled** — it
   fixes the quota and the compliance problem together. Until it is, the privacy policy's "the provider
   does not use this content to train" describes the intended state, not the current one.
+- **With `LLM_PROVIDER=anthropic` the two Gemini notes above apply to voice notes only**, and still
+  apply: more than 20 voice notes a day are stored untranscribed, and real buyers' audio on the free
+  tier breaches Meta's terms. Google's billing is prepaid for new accounts (minimum US$5, credits
+  expire after a year, and at US$0 every key stops with HTTP 402 instead of dropping to the free
+  tier; checked 2026-12-03). A voice note costs about US$0.001.
 - **The model is `gemini-3.5-flash-lite`** (since 2026-11-18; config.ts default and Railway's
   `GEMINI_MODEL`). `gemini-3.5-flash`, which Google now serves as 3.6-flash, took 19-98 s per call,
   so a reply waited 50 s+; the newer flash models answered 503 "high demand" after 80-95 s. Time a
