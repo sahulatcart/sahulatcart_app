@@ -42,3 +42,21 @@ describe('META_GRAPH_API_VERSION', () => {
     expect(paths(r)).toEqual(['TOKEN_ENCRYPTION_KEY']);
   });
 });
+
+describe('LLM_PROVIDER=anthropic', () => {
+  const live = { ...prod, META_GRAPH_API_VERSION: 'v25.0' };
+
+  it('production without the Claude key does not boot (else every chat is silently handed to the merchant)', () => {
+    expect(paths(parseEnv({ ...live, LLM_PROVIDER: 'anthropic' }))).toEqual(['ANTHROPIC_API_KEY']);
+  });
+
+  it('production with the key boots, on Haiku 5.5 unless told otherwise', () => {
+    const r = parseEnv({ ...live, LLM_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k' });
+    expect(r.success).toBe(true);
+    expect(r.success && r.data.ANTHROPIC_MODEL).toBe('claude-haiku-5-5');
+  });
+
+  it('the key is not demanded while Gemini is the provider', () => {
+    expect(parseEnv(live).success).toBe(true);
+  });
+});

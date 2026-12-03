@@ -39,13 +39,17 @@ const schema = z.object({
   // (US$0.015 ≈ Rs 4.20 on 2026-10-13; Meta changes it — check the rate card).
   META_UTILITY_RATE_PAISA: z.coerce.number().int().positive().default(420),
 
-  // LLM provider (Phase 3) — provider-agnostic; Gemini by default.
+  // LLM provider: 'gemini' does everything; 'anthropic' is Claude for text and images with Gemini
+  // kept for voice notes only (Claude takes no audio), so GEMINI_API_KEY is still wanted then.
   LLM_PROVIDER: z.enum(['gemini', 'anthropic']).default('gemini'),
   GEMINI_API_KEY: z.string().optional(),
   // 2.5-flash is closed to new accounts; 3.5-flash took 19-98 s per call on 2026-11-18 (CHANGELOG).
   GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
+  // Required in production when LLM_PROVIDER=anthropic (refined below).
   ANTHROPIC_API_KEY: z.string().optional(),
-  ANTHROPIC_MODEL: z.string().default('claude-opus-4-8'),
+  // A current model (5.5 family): the client sends `effort`, which older models refuse. Thinking
+  // is switched off per model in llm/anthropic.ts claudeThinking().
+  ANTHROPIC_MODEL: z.string().default('claude-haiku-5-5'),
 
   // Billing (P7): plan prices in paisa and the bank account merchants transfer to. Config, not code,
   // so the pilot can change them without a deploy. PLATFORM_BANK_DETAILS is multi-line ("\n").
@@ -94,6 +98,11 @@ const schema = z.object({
     const raw = env.TOKEN_ENCRYPTION_KEY;
     const key = /^[0-9a-f]{64}$/i.test(raw) ? Buffer.from(raw, 'hex') : Buffer.from(raw, 'base64');
     if (key.length !== 32) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['TOKEN_ENCRYPTION_KEY'], message: 'must be 32 bytes: 64 hex characters or base64' });
+  }
+  // Without the key every AI call fails and every chat is handed to the merchant, which looks like
+  // a working bot. Refusing to boot fails the deploy instead, and Railway keeps the old container.
+  if (env.NODE_ENV === 'production' && env.LLM_PROVIDER === 'anthropic' && !env.ANTHROPIC_API_KEY) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['ANTHROPIC_API_KEY'], message: 'required in production when LLM_PROVIDER=anthropic' });
   }
   if (env.NODE_ENV === 'production' && !env.META_GRAPH_API_VERSION) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['META_GRAPH_API_VERSION'], message: `required in production (e.g. ${DEV_GRAPH_API_VERSION}; use the newest in the Meta dashboard)` });

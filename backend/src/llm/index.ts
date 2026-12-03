@@ -1,4 +1,5 @@
 import { loadConfig } from '../config';
+import { AnthropicClient } from './anthropic';
 import { GeminiClient } from './gemini';
 import type { LlmClient } from './types';
 
@@ -15,7 +16,10 @@ export function getLlmClient(): LlmClient {
       client = new GeminiClient();
       break;
     case 'anthropic':
-      throw new Error('Anthropic client not implemented yet — set LLM_PROVIDER=gemini');
+      // Claude for text and images. It takes no audio, so voice notes still go to Gemini
+      // (needs GEMINI_API_KEY; without it a voice note is stored untranscribed).
+      client = new AnthropicClient(new GeminiClient());
+      break;
     default:
       client = new GeminiClient();
   }

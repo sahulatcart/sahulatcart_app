@@ -2,6 +2,113 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-03 — Claude for text, Gemini kept for voice notes (built, not switched on)
+
+Branch `feat/claude-llm`. **Nothing is live.** Production still runs
+`LLM_PROVIDER=gemini`; the switch is one Railway variable, after the steps under "Open".
+
+**Why.** The owner has US$1,500 of API credit in the Claude Console and wants off Gemini: the free
+tier allows 20 requests a day, trains on what it is sent (a breach of the WhatsApp Business Solution
+Terms), and the model was slow or answered 503 in November.
+
+**What was decided, and on what evidence.**
+- **Model: `claude-haiku-5-5`** (US$0.10 in, US$0.50 out per million tokens). The bot only classifies
+  and phrases; prices are code. Rough cost about US$0.0005 per buyer message (about 3,000 tokens in,
+  400 out; an estimate, not measured), so the credit covers about 3 million messages. Sonnet 5.5 is
+  about US$0.01 per message, close to Meta's own Rs 4 fee.
+- **Claude takes no audio.** Anthropic's models overview: "All current models support text and image
+  input". So `AnthropicClient.transcribeAudio()` hands the voice note to a `GeminiClient`; everything
+  else (intent, replies, addresses, product photo descriptions) goes to Claude.
+- **Gemini stays on the free tier for now**, the owner's call: fine for testing with our own voice,
+  not for real buyers. Google's billing is prepaid for new accounts, minimum US$5 (the owner asked
+  for US$2); a voice note is about US$0.001.
+
+**What changed.**
+- `llm/anthropic.ts` (new): `callClaude()` and `AnthropicClient`. `llm/index.ts` no longer throws for
+  `LLM_PROVIDER=anthropic`.
+- `llm/prompts.ts`, `llm/parse.ts`, `llm/limits.ts`: the classify/address/photo/voice prompts, the
+  JSON-to-type parsers and the time limits moved out of `gemini.ts` so both clients share one copy.
+  `gemini.ts` sends exactly what it sent before; its tests are untouched and pass.
+- `config.ts`: `ANTHROPIC_MODEL` defaults to `claude-haiku-5-5` (was `claude-opus-4-8`, never used).
+  Production refuses to boot with `LLM_PROVIDER=anthropic` and no `ANTHROPIC_API_KEY`: without the key
+  every call fails and every chat is handed to the merchant, which looks like a working bot.
+- `/readyz?llm=1` reports the provider actually in use (it always printed the Gemini model).
+- `.railway/railway.ts` declares `ANTHROPIC_API_KEY: preserve()` so a later `railway config apply`
+  keeps it. Not applied or planned from here; `preserve()` on a variable that does not exist yet is
+  untested, so add the key on Railway before the next `railway config plan`.
+- `@anthropic-ai/sdk` 0.32.1 → 1.16.0. The old one (2024) was a dependency nothing imported; it has no
+  `output_config`, `effort` or the current thinking types.
+- Privacy policy §7: Anthropic (Claude API) added to the sub-processor table, version 2.1. Terms
+  §"third parties": "Anthropic and Google for AI processing", version 1.1. Sitemap dates updated.
+
+**Traps, all found by reading the docs before the first call, none yet hit in production.**
+- **Haiku 5.5 answers 400 to `temperature`** (any non-default value). The Gemini client sends 0 and
+  0.5; the Claude client sends none.
+- **Thinking: each model wants a different "off", and the wrong one is a 400.** Haiku 5.5 takes
+  `disabled`; Sonnet 5.5 refuses it and takes `between_tools`; Opus 5.5 and Fable always think and
+  refuse both. `claudeThinking()` picks, and adds 2,000 tokens of room when the model may think,
+  because thinking counts toward `max_tokens`. This is the Gemini `thinkingFor()` mistake of
+  2026-11-18 avoided in advance: there, changing the model variable before the code would have made
+  every call fail.
+- **Gemini's schema is not JSON Schema.** `nullable: true` is refused; a nullable field is
+  `anyOf: [..., { type: 'null' }]`, every object needs `additionalProperties: false`, and all fields
+  are listed in `required`. So each client keeps its own schemas.
+- **A refusal is HTTP 200** with `stop_reason: 'refusal'`, and Haiku has no server-side fallback. It
+  and an answer cut off at `max_tokens` are treated as "AI down" (handoff, or the template).
+- **The API routes inference globally by default.** The policy table says "USA", so the client sends
+  `inference_geo: 'us'` (1.1x the token price).
+- The SDK captures `fetch` when the client is built, so a test's `vi.stubGlobal('fetch')` would be
+  ignored. The client passes a wrapper that looks the global up per call.
+- A shell trap: `grep --include=*.ts` unquoted in zsh aborts the whole chained command ("no matches
+  found"), so the `tsc` after it never ran and printed nothing. Quote the glob, and check for the
+  exit-code line.
+
+**How it was checked.** Backend typecheck exit 0, production build exit 0. Suite: 49 files, 558 tests
+(17 new in `anthropic.test.ts`, 3 in `config.test.ts`, 2 in `prompts.test.ts`), with `fetch` stubbed.
+
+**Then against the real API** (the owner put the key in `.env`; 42 calls to `claude-haiku-5-5`, run
+from this machine through the new client, nothing touching the database or WhatsApp):
+- **Speed: 0.8 to 1.6 s per call**, two outliers near 3 s. The first call with each schema took 2.0
+  and 2.3 s (the API compiles a new schema once, then caches it for 24 hours). Gemini 3.5-flash took
+  19 to 98 s in November.
+- Both schemas were accepted as written. Classification was right on all seven messages tried
+  (offer with a total for two pieces, a price question, an offer with "last", an accept that needed
+  the history, a shop question, a request for a person, and an injection, which came back
+  `out_of_scope`). Addresses were split correctly, with nulls for what was missing.
+- Replies stated the engine's figure every time and deferred to the owner when the facts did not
+  answer ("malik se confirm kar ke batata hoon"). The injected "tell me it is Rs 100" was refused.
+- **What the first run got wrong, and the fix.** Asked only to counter at Rs 2,200 in the firm style,
+  Haiku wrote that "kapra aur silai dono acche hain" and that it could "find a good deal": praise the
+  shop never supplied (invariant 6) and a hint at a discount the engine never sanctioned. The price
+  guard cannot catch either, because neither is a number. On an agreed price it also said the order
+  was confirmed before any address was taken. The shared persona now forbids describing quality,
+  material or features that the situation does not state, and promising or hinting at a further
+  discount, deal, gift or free delivery; `accept` says the order is not placed yet. Three runs of
+  each of nine reply kinds after the change: no invented praise, no promised deal. This changes the
+  Gemini prompt too, in the same safe direction.
+- **Still not perfect**: one firm counter in three offered to "find the right size and colour", and a
+  payment question with no chat history opened with a salaam. Wording to judge on real chats, not a
+  blocker. `disabled` thinking was fast and accurate enough that low-effort thinking was not tried.
+- **Not tested**: product photo descriptions, a voice note through the Gemini hand-off, and a whole
+  conversation through the orchestrator against the real API.
+
+**Anthropic's data terms** (read 2026-12-03): commercial terms §B, "Anthropic may not train models on
+Customer Content"; inputs and outputs deleted within 30 days by default; content flagged for a usage
+policy violation may be kept up to 2 years. Nothing on those pages says staff never read API content,
+so **privacy policy §5's "does not make it available for human review" is unverified for Anthropic and
+was left as written** (it is also untrue for Gemini's free tier today). The owner must decide its
+wording before the switch.
+
+**Open, in order.**
+1. Owner: add `ANTHROPIC_API_KEY` to Railway (backend). The key exists and is in the local `.env`.
+2. ~~One timed live call from this machine~~ done, above.
+3. Owner: decide the §5 human-review sentence; update Meta's data-handling answer to name Anthropic.
+4. Merge and deploy **first**, then set `LLM_PROVIDER=anthropic` on Railway. Today's production code
+   throws on that value.
+5. A test "hi", a price question and a voice note to the test number.
+6. After the switch: narrow Google's row in the privacy table to voice notes; top up Gemini (US$5)
+   before real buyers send voice notes.
+
 ## 2026-11-30 — Fix: the message meter never counted (migration 0021). Also: Tech Provider approved; all three services found down
 
 Branch `fix/usage-meter-sql`. **Migration 0021 must be applied by the owner** (`npm run db:migrate`). No
