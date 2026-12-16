@@ -458,8 +458,8 @@ entirely outside it. `compose` never gets free rein — it is handed a structure
 discriminated union of ~20 reply kinds) and only phrases it.
 
 **Two providers, chosen by `LLM_PROVIDER`** (since 2026-12-03; [llm/index.ts](backend/src/llm/index.ts)):
-- `gemini` (the default, and what production runs until the variable is changed): Gemini for everything.
-- `anthropic`: Claude ([llm/anthropic.ts](backend/src/llm/anthropic.ts), model `ANTHROPIC_MODEL`, default
+- `gemini` (the code default): Gemini for everything.
+- `anthropic` (**what production runs since 2026-12-16**): Claude ([llm/anthropic.ts](backend/src/llm/anthropic.ts), model `ANTHROPIC_MODEL`, default
   `claude-haiku-5-5`) for intent, replies, addresses and product photos. **Claude takes no audio**, so
   voice notes still go to Gemini and `GEMINI_API_KEY` must stay set; without it a voice note is stored
   untranscribed. Production refuses to boot with `LLM_PROVIDER=anthropic` and no `ANTHROPIC_API_KEY`.

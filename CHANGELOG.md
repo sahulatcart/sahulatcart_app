@@ -2,6 +2,52 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-16 — Production switched to Claude for text (Gemini for voice notes)
+
+PR #64 merged (`2dd5bc8`), CI green. **Production runs `LLM_PROVIDER=anthropic` since 13:02 PKT.**
+After the owner re-ran the key command, the variable was checked by name (106 characters, `sk-ant-`
+prefix, no whitespace), then `railway variable set LLM_PROVIDER=anthropic --service "@app/backend"`
+redeployed the backend (SUCCESS, uptime reset). One `/readyz?llm=1` call, not repeated:
+`provider: anthropic`, `model: claude-haiku-5-5`, `keyPresent` and `voiceKeyPresent` true,
+`classify: ok` (intent `ask_price` for "test kitna"), 2.7 s in all including the DB probe and the
+first-schema compile. **Not tested yet:** a real WhatsApp "hi", a price question, a voice note.
+
+**The switch went ahead of two things the Dec 3 notes put first**, both still open: Meta's
+data-handling answer does not name Anthropic, and privacy §5 still promises no human review. The
+privacy policy's processor table does name Anthropic. To go back: set `LLM_PROVIDER=gemini`.
+
+**Privacy §5 reworded (owner's decision, same day; not live until this is merged).** The sentence
+ended "and does not make it available for human review". That clause is gone; the no-training
+promise stays, word for word. Nothing in Anthropic's commercial terms says staff never read API
+content (flagged content may be kept up to 2 years for policy review), so the policy was promising
+something nobody could check. Policy is now version 2.2, dated 16 December 2026; the sitemap's
+`lastmod` follows. Still not true of that paragraph: "a paid, commercial processing tier" for voice
+notes, which go to Gemini's free tier until its billing is on.
+
+What happened earlier the same day, before the key was there:
+
+- **The key was never on Railway.** The owner reported the Dec 3 key command as done, but
+  `railway variable list --service "@app/backend" --kv` (names only, values cut off with `awk`) shows
+  41 variables and no `ANTHROPIC_API_KEY`, on any of the three services. The local `.env` line is
+  still filled (106 characters, `sk-ant-` prefix). Why the command left nothing is unknown: the
+  terminal it ran in is closed. **Check a variable by name after setting it; "I ran the command" is
+  not evidence it landed.** `LLM_PROVIDER` was therefore left alone: with `anthropic` and no key the
+  boot check refuses to start and Railway keeps the old container, which looks healthy.
+- **Meta's data-handling answer is not updated.** The app's built-in browser is not signed in to
+  Meta (`developers.facebook.com/apps/` answers "Page Not Found" when logged out, not a login page),
+  and signing in is the owner's to do.
+- Deploys from the merge: backend, admin and site all SUCCESS (`railway deployment list`), the
+  backend's `/healthz` uptime reset to 38 s, `/readyz` 200, the admin's `/login` 200, and
+  `www.sahulatcart.com/privacy.html` serves version 2.1 with the Anthropic row. So the policy now
+  names Anthropic while no buyer text goes there yet; that order is the allowed one.
+
+**Open, in order.**
+1. ~~Owner: run the key command again~~ done, verified by name.
+2. Owner: sign in to Meta so the data-handling answer can name Anthropic. ~~Decide privacy §5~~
+   done, above; it ships when this is merged.
+3. ~~Set `LLM_PROVIDER=anthropic`~~ done, above.
+4. A test "hi", a price question and a voice note; then narrow Google's privacy row to voice notes.
+
 ## 2026-12-03 — Claude for text, Gemini kept for voice notes (built, not switched on)
 
 Branch `feat/claude-llm`. **Nothing is live.** Production still runs
