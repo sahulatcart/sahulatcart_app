@@ -81,6 +81,27 @@ describe('account_update', () => {
     expect(db.rows('platform_notifications')[0]).toMatchObject({ kind: 'whatsapp_attention', data: { reason: 'token', event: 'PARTNER_REMOVED' } }); // U2
   });
 
+  it('PARTNER_REMOVED names the account in waba_info: the entry id is our own business, not theirs', async () => {
+    await handleAccountEvent(db.client, ev('account_update', { event: 'PARTNER_REMOVED', waba_info: { waba_id: 'WABA1', owner_business_id: 'THEIR-BUSINESS' } }, 'OUR-BUSINESS'));
+    expect(row()).toMatchObject({ status: 'needs_attention', flag_reason: 'token' });
+    expect(notes()[0]!.data.action).toBe('reconnect_whatsapp');
+  });
+
+  it('a WhatsApp Business app number dropped for inactivity is told to open the app, then reconnect', async () => {
+    await handleAccountEvent(db.client, ev('account_update', { event: 'PARTNER_REMOVED', waba_info: { waba_id: 'WABA1' }, disconnection_info: { reason: 'PRIMARY_INACTIVITY', initiated_by: 'SYSTEM' } }, 'OUR-BUSINESS'));
+    expect(row()).toMatchObject({ status: 'needs_attention', flag_reason: 'token' });
+    expect(row().attention_message).toContain('14 days');
+    expect(row().attention_message).toContain('Reconnect');
+    expect(db.rows('platform_notifications')[0]!.data).toMatchObject({ reason: 'token', event: 'PARTNER_REMOVED' });
+    expect(db.rows('platform_notifications')[0]!.body).toContain('PRIMARY_INACTIVITY');
+  });
+
+  it('ACCOUNT_OFFBOARDED (the number left the WhatsApp Business app link) means reconnect', async () => {
+    await handleAccountEvent(db.client, ev('account_update', { event: 'ACCOUNT_OFFBOARDED' }));
+    expect(row()).toMatchObject({ status: 'needs_attention', flag_reason: 'token' });
+    expect(notes()[0]!.data.action).toBe('reconnect_whatsapp');
+  });
+
   it('VERIFIED_ACCOUNT only informs', async () => {
     await handleAccountEvent(db.client, ev('account_update', { event: 'VERIFIED_ACCOUNT' }));
     expect(row().status).toBe('connected');

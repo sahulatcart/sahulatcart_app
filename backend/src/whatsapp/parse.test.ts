@@ -99,3 +99,43 @@ describe('parseAccountEvents', () => {
     expect(parseAccountEvents({ entry: [{ id: 'W', changes: [{ field: 'account_update' }] }] })).toHaveLength(0);
   });
 });
+
+describe('replies the merchant sends from the WhatsApp Business app (smb_message_echoes)', () => {
+  const echoPayload = (echo: Record<string, unknown>, field = 'smb_message_echoes'): WebhookPayload => ({
+    entry: [{ id: 'WABA1', changes: [{ field, value: { messaging_product: 'whatsapp', metadata: { display_phone_number: '923001111111', phone_number_id: 'PN1' }, message_echoes: [echo] } as never }] }],
+  });
+
+  it('is parsed as an echo addressed to the buyer, with its text', () => {
+    const change = parseWebhook(echoPayload({ from: '923001111111', to: '923005555555', id: 'wamid.ECHO', timestamp: '1700255121', type: 'text', text: { body: 'ji available hai' } }))[0]!;
+    expect(change.phoneNumberId).toBe('PN1');
+    expect(change.messages).toHaveLength(0);
+    expect(change.echoes).toEqual([expect.objectContaining({ waMessageId: 'wamid.ECHO', to: '923005555555', type: 'text', rawType: 'text', text: 'ji available hai' })]);
+  });
+
+  it('is not an account event', () => {
+    expect(parseAccountEvents(echoPayload({ from: '923001111111', to: '923005555555', id: 'wamid.ECHO', type: 'text' }))).toHaveLength(0);
+  });
+
+  it('an echo without the buyer’s number is skipped: there is no chat to file it under', () => {
+    const change = parseWebhook(echoPayload({ from: '923001111111', to_user_id: 'BSUID-1', id: 'wamid.E2', type: 'text', text: { body: 'x' } }))[0]!;
+    expect(change.echoes).toHaveLength(0);
+  });
+
+  it('the merchant’s contact list and old chats are never read, even if Meta sends them', () => {
+    const history = echoPayload({ from: '923001111111', to: '923005555555', id: 'wamid.OLD', type: 'image' }, 'history');
+    expect(parseWebhook(history)[0]!.echoes).toHaveLength(0);
+    expect(parseAccountEvents(history)).toHaveLength(0);
+    const contacts: WebhookPayload = {
+      entry: [{ id: 'WABA1', changes: [{ field: 'smb_app_state_sync', value: { metadata: { phone_number_id: 'PN1' }, state_sync: [{ type: 'contact', contact: { full_name: 'Pablo', phone_number: '16505551234' }, action: 'add' }] } as never }] }],
+    };
+    expect(parseAccountEvents(contacts)).toHaveLength(0);
+    expect(parseWebhook(contacts)[0]).toMatchObject({ messages: [], echoes: [] });
+  });
+});
+
+describe('edited messages (numbers on the WhatsApp Business app)', () => {
+  it('an edit carries the new text, or the new caption', () => {
+    expect(extractText({ id: 'x', from: 'y', type: 'edit', edit: { original_message_id: 'wamid.O', message: { type: 'text', text: { body: '3 chahiye' } } } })).toBe('3 chahiye');
+    expect(extractText({ id: 'x', from: 'y', type: 'edit', edit: { original_message_id: 'wamid.O', message: { type: 'image', image: { caption: 'yeh wala' } } } })).toBe('yeh wala');
+  });
+});

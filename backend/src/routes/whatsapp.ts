@@ -31,12 +31,12 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
 
   app.post('/api/v1/admin/whatsapp/connect', async (req, reply) => {
     if (!isManager(req.merchantCtx!)) return forbid(reply);
-    const b = (req.body ?? {}) as { code?: unknown; hints?: { wabaId?: unknown; phoneNumberId?: unknown }; phoneNumberId?: unknown };
+    const b = (req.body ?? {}) as { code?: unknown; hints?: { wabaId?: unknown; phoneNumberId?: unknown; businessApp?: unknown }; phoneNumberId?: unknown };
     const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
     try {
       const status = await connectWhatsApp(db, req.merchantCtx!, {
         code: str(b.code) ?? '',
-        hints: { wabaId: str(b.hints?.wabaId), phoneNumberId: str(b.hints?.phoneNumberId) },
+        hints: { wabaId: str(b.hints?.wabaId), phoneNumberId: str(b.hints?.phoneNumberId), businessApp: b.hints?.businessApp === true },
         phoneNumberId: str(b.phoneNumberId),
       });
       return reply.send(status);

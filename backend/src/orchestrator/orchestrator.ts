@@ -300,8 +300,10 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
   const text = message.text ?? '';
   const state = (convoRes.data?.current_state ?? 'greeting') as BotState;
 
-  // Reactions (👍 on a message) are not conversation — store-only, never reply.
-  if (message.type === 'reaction') return;
+  // Reactions (👍 on a message) are not conversation — store-only, never reply. The same for a
+  // buyer editing or deleting a message (numbers on the WhatsApp Business app get those): the bot
+  // already answered the original, and answering again would be a second, confusing reply.
+  if (message.type === 'reaction' || message.rawType === 'edit' || message.rawType === 'revoke') return;
   // A voice note we couldn't transcribe: ask to type instead of replying nonsense.
   if (message.type === 'audio' && !text) {
     await reply(db, ctx, 'Maazrat, voice note wazeh nahi thi. Baraye meharbani likh kar bhej dein 🙏', state, context, false);

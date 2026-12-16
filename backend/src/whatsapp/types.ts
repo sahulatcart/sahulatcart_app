@@ -20,10 +20,12 @@ export interface WebhookValue {
   contacts?: { profile?: { name?: string }; wa_id?: string }[];
   messages?: RawMessage[];
   statuses?: RawStatus[];
+  /** `smb_message_echoes`: what the merchant sent from the WhatsApp Business app on the same number. */
+  message_echoes?: RawEcho[];
 }
-export interface RawMessage {
+/** What a message says, whoever sent it. */
+export interface RawContent {
   id: string;
-  from: string;
   timestamp?: string;
   type: string;
   text?: { body?: string };
@@ -34,6 +36,14 @@ export interface RawMessage {
   };
   button?: { text?: string };
   [k: string]: unknown;
+}
+export interface RawMessage extends RawContent {
+  from: string;
+}
+/** `from` is the shop's own number; `to` is missing when Meta has no phone number for the buyer. */
+export interface RawEcho extends RawContent {
+  from?: string;
+  to?: string;
 }
 export interface RawStatus {
   id: string;
@@ -52,6 +62,15 @@ export interface NormalizedMessage {
   profileName: string | null;
   raw: RawMessage;
 }
+/** A message the merchant sent to a buyer from the WhatsApp Business app (never one we sent). */
+export interface NormalizedEcho {
+  waMessageId: string;
+  to: string;
+  type: MessageType;
+  rawType: string;
+  text: string | null;
+  raw: RawEcho;
+}
 export interface NormalizedStatus {
   waMessageId: string;
   status: 'sent' | 'delivered' | 'read' | 'failed';
@@ -67,4 +86,5 @@ export interface ParsedChange {
   phoneNumberId: string;
   messages: NormalizedMessage[];
   statuses: NormalizedStatus[];
+  echoes: NormalizedEcho[];
 }

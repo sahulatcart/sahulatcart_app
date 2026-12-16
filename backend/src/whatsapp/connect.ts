@@ -7,7 +7,7 @@ import type { MerchantCtx } from '../lib/auth';
 import { sendText } from './client';
 import { forgetNumber, storeToken, tokenForNumber } from './credentials';
 import {
-  GraphError, exchangeCode, grantedAssets, listPhoneNumbers, registerPhone, subscribeApp, updateBusinessProfile,
+  GraphError, exchangeCode, grantedAssets, isOnBusinessApp, listPhoneNumbers, registerPhone, subscribeApp, updateBusinessProfile,
   REG_LIMIT, REG_PIN_MISMATCH, REG_REVERIFY_NEEDED, SEND_BAD_RECIPIENT, SEND_PAYMENT_METHOD_MISSING, SEND_WINDOW_CLOSED,
   type PhoneNumber,
 } from './meta-graph';
@@ -22,13 +22,20 @@ import { formatHours } from '../lib/hours';
  * backend verifies them against what the token was actually granted. Connection is proven by a
  * handshake, not an outbound test: the merchant texts their own shop number, the bot's reply is the
  * proof that routing, the token and the merchant's payment method all work (FR-M2.8).
+ *
+ * A number that is already on the merchant's WhatsApp Business app can be connected too (Meta calls
+ * it coexistence; the popup is opened with `featureType: 'whatsapp_business_app_onboarding'`). It
+ * keeps working in the app. Three things differ for it, all keyed on `whatsapp_numbers.on_business_app`:
+ * it is never registered (it already is, and has no PIN of ours), its WhatsApp profile is never
+ * overwritten, and the merchant's replies from the app arrive as echoes (webhook.ts) that pause the
+ * bot on that chat. We do NOT ask Meta for the merchant's contacts or old chats (`smb_app_data`).
  */
 
 export type ConnectError =
   | { status: 400; code: 'code_exchange_failed' | 'waba_not_granted' | 'phone_not_in_waba' | 'bad_request'; message: string }
   | { status: 409; code: 'choose_number'; message: string; numbers: { id: string; displayPhone: string; verifiedName: string | null }[] }
   | { status: 409; code: 'number_in_use'; message: string }
-  | { status: 500; code: 'meta_not_configured'; message: string };
+  | { status: 500; code: 'meta_not_configured' | 'save_failed'; message: string };
 
 export class ConnectFailure extends Error {
   constructor(public readonly err: ConnectError) {
@@ -51,6 +58,10 @@ export interface ConnectionStatus {
   pinRequired?: boolean;
   isTestNumber?: boolean;
   merchantPhone?: string | null;
+  /** The number also works in the merchant's WhatsApp Business app; their replies there pause the bot. */
+  onBusinessApp?: boolean;
+  /** The profile phone IS the shop number, so the handshake (and the test order) need another phone. */
+  merchantPhoneIsShopNumber?: boolean;
   templates: { name: string; status: string; rejectionReason: string | null }[];
 }
 
@@ -91,11 +102,16 @@ export async function getConnectionStatus(db: SupabaseClient, merchantId: string
     pinRequired: status === 'needs_attention' && attempt?.error_code === String(REG_PIN_MISMATCH),
     isTestNumber: !!cfg.META_DEFAULT_PHONE_NUMBER_ID && num.phone_number_id === cfg.META_DEFAULT_PHONE_NUMBER_ID,
     merchantPhone: merchant?.phone ?? null,
+    onBusinessApp: num.on_business_app === true,
+    merchantPhoneIsShopNumber: samePhone(merchant?.phone, num.phone_e164),
     templates,
   };
 }
 
-/** Subscribe + register, shared by connect and retry. Returns the attention state, or null when fine. */
+/**
+ * Subscribe + register, shared by connect and retry. Returns the attention state, or null when fine.
+ * A number on the WhatsApp Business app is only subscribed: Meta registered it already.
+ */
 async function subscribeAndRegister(
   db: SupabaseClient,
   merchantId: string,
@@ -103,7 +119,8 @@ async function subscribeAndRegister(
   phoneNumberId: string,
   token: string,
   pin: string,
-  attemptId: string
+  attemptId: string,
+  onBusinessApp: boolean
 ): Promise<{ flagReason: 'manual'; message: string; errorCode: string } | null> {
   try {
     await subscribeApp(wabaId, token);
@@ -112,6 +129,7 @@ async function subscribeAndRegister(
     const g = e as GraphError;
     return { flagReason: 'manual', message: `Meta refused to subscribe this account: ${g.message}`, errorCode: String(g.code ?? g.httpStatus ?? 'subscribe') };
   }
+  if (onBusinessApp) return null;
   try {
     await registerPhone(phoneNumberId, pin, token);
   } catch (e) {
@@ -134,7 +152,8 @@ async function subscribeAndRegister(
 
 export interface ConnectInput {
   code: string;
-  hints?: { wabaId?: string; phoneNumberId?: string };
+  /** What Meta's popup reported. `businessApp`: it finished as a WhatsApp Business app onboarding. */
+  hints?: { wabaId?: string; phoneNumberId?: string; businessApp?: boolean };
   phoneNumberId?: string;
 }
 
@@ -230,10 +249,15 @@ export async function connectWhatsApp(db: SupabaseClient, ctx: MerchantCtx, inpu
     forgetNumber(old.phone_number_id);
   }
 
-  // A.4 + A.5 — subscribe and register, with the raw token (the number row does not exist yet).
-  const attention = await subscribeAndRegister(db, ctx.merchantId, chosen.wabaId, chosen.id, token, newPin(), attemptId);
+  // Registering a number that is on the WhatsApp Business app is the one mistake that cannot be
+  // taken back, so either source saying "on the app" is enough to skip it: Meta's own answer, or the
+  // popup's (a wrong hint only leaves the merchant's own number unregistered until they reconnect).
+  const onBusinessApp = input.hints?.businessApp === true || (await isOnBusinessApp(chosen.id, token)) === true;
 
-  await db.from('whatsapp_numbers').upsert(
+  // A.4 + A.5 — subscribe and register, with the raw token (the number row does not exist yet).
+  const attention = await subscribeAndRegister(db, ctx.merchantId, chosen.wabaId, chosen.id, token, newPin(), attemptId, onBusinessApp);
+
+  const { error: saveErr } = await db.from('whatsapp_numbers').upsert(
     {
       merchant_id: ctx.merchantId,
       phone_number_id: chosen.id,
@@ -245,12 +269,18 @@ export async function connectWhatsApp(db: SupabaseClient, ctx: MerchantCtx, inpu
       status: attention ? 'needs_attention' : 'connecting',
       flag_reason: attention?.flagReason ?? null,
       attention_message: attention?.message ?? null,
+      on_business_app: onBusinessApp,
       access_token_ref: secretId,
       token_expires_at: granted.expiresAt?.toISOString() ?? null,
       token_rotated_at: new Date().toISOString(),
     },
     { onConflict: 'phone_number_id' }
   );
+  if (saveErr) {
+    // Unchecked until 2026-12-16: a failed save looked like "not connected" with no reason at all.
+    logger.error({ err: saveErr.message, merchantId: ctx.merchantId }, 'whatsapp_numbers upsert failed (is migration 0022 applied?)');
+    return fail({ status: 500, code: 'save_failed', message: 'Your number could not be saved. Try connecting again; if it keeps failing, contact support.' }, secretId);
+  }
   forgetNumber(chosen.id);
   await attemptUpdate(db, attemptId, attention ? { error_code: attention.errorCode, error_message: attention.message } : { status: 'awaiting_handshake' });
   return getConnectionStatus(db, ctx.merchantId);
@@ -260,7 +290,7 @@ export async function connectWhatsApp(db: SupabaseClient, ctx: MerchantCtx, inpu
 export async function retryConnect(db: SupabaseClient, ctx: MerchantCtx, pin?: string): Promise<ConnectionStatus> {
   const { data: num } = await db
     .from('whatsapp_numbers')
-    .select('phone_number_id, waba_id, status, flag_reason')
+    .select('*') // not a column list: on_business_app (0022) may not exist yet on the day of the deploy
     .eq('merchant_id', ctx.merchantId)
     .neq('status', 'disconnected')
     .order('created_at', { ascending: false })
@@ -275,7 +305,7 @@ export async function retryConnect(db: SupabaseClient, ctx: MerchantCtx, pin?: s
     .insert({ merchant_id: ctx.merchantId, member_id: ctx.memberId ?? null, status: 'token_ok', waba_id: num.waba_id, phone_number_id: num.phone_number_id })
     .select('id')
     .single();
-  const attention = await subscribeAndRegister(db, ctx.merchantId, num.waba_id, num.phone_number_id, token, pin ?? newPin(), attempt?.id as string);
+  const attention = await subscribeAndRegister(db, ctx.merchantId, num.waba_id, num.phone_number_id, token, pin ?? newPin(), attempt?.id as string, num.on_business_app === true);
   await db
     .from('whatsapp_numbers')
     .update({ status: attention ? 'needs_attention' : 'connecting', flag_reason: attention?.flagReason ?? null, attention_message: attention?.message ?? null })
@@ -297,13 +327,15 @@ function sendFailure(code: number | string | undefined): { message: string; flag
  * FR-M3.7 — push the shop's name, address, description and hours to the number's WhatsApp
  * business profile. Best effort: a failure is logged, never surfaced to a buyer flow. The address
  * comes from the knowledgebase (`settings.kb.address`) until P2 adds `merchants.address`.
+ * A number on the WhatsApp Business app is skipped: its profile is the one the merchant wrote in
+ * the app, and Meta does not support editing it through the API.
  */
 export async function syncBusinessProfile(db: SupabaseClient, merchantId: string): Promise<boolean> {
   const [{ data: num }, { data: m }] = await Promise.all([
-    db.from('whatsapp_numbers').select('phone_number_id, status').eq('merchant_id', merchantId).in('status', ['connected', 'connecting']).limit(1).maybeSingle(),
+    db.from('whatsapp_numbers').select('*').eq('merchant_id', merchantId).in('status', ['connected', 'connecting']).limit(1).maybeSingle(),
     db.from('merchants').select('business_name, settings, business_hours, email, address').eq('id', merchantId).maybeSingle(),
   ]);
-  if (!num || !m) return false;
+  if (!num || !m || num.on_business_app === true) return false;
   const token = await tokenForNumber(db, num.phone_number_id);
   if (!token) return false;
   const kb = ((m.settings as { kb?: { address?: string; hours?: string; delivery?: string } } | null)?.kb) ?? {};
