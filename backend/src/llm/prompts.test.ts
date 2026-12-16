@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { historyBlock, replySpecToPrompt } from './prompts';
+import { classifyPrompt, historyBlock, replySpecToPrompt } from './prompts';
 
 describe('chat memory in prompts (P8, FR-P8.5)', () => {
   it('is empty without history and fenced, marked context-only, with it', () => {
@@ -29,5 +29,30 @@ describe('the persona keeps the model to what the shop said (invariant 6)', () =
 
   it('an agreed price is not yet a placed order', () => {
     expect(p('accept')).toContain('Do not say the order is confirmed or placed yet');
+  });
+});
+
+// Both from the first live test on Claude, 2026-12-16.
+describe('a size is not a quantity', () => {
+  it('the classify prompt says so, with the phrase that was misread', () => {
+    const p = classifyPrompt('Mujhe double XXL chahiye.', { productNames: ['T-Shirt'] });
+    expect(p).toContain('A size is not a quantity');
+    expect(p).toContain('"double XL"');
+    expect(p).toContain('"double XXL chahiye"=add_to_order quantity null');
+  });
+});
+
+describe('the bot greets once', () => {
+  const ctx = (history?: string[]) => ({ businessName: 'Shop', language: 'roman_urdu' as const, history });
+  const NO_GREETING = 'do not greet or say salaam again';
+
+  it('a reply after the chat has started is told not to greet again', () => {
+    const p = replySpecToPrompt({ kind: 'quote', productName: 'T-Shirt', priceRupees: 2500 }, ctx(['Customer: Hi', 'Bot: Walaikum salaam!']));
+    expect(p).toContain(NO_GREETING);
+  });
+  it('the greeting itself, and the first reply of a chat, may still greet', () => {
+    expect(replySpecToPrompt({ kind: 'greeting' }, ctx(['Customer: Hi']))).not.toContain(NO_GREETING);
+    expect(replySpecToPrompt({ kind: 'quote', productName: 'T-Shirt', priceRupees: 2500 }, ctx())).not.toContain(NO_GREETING);
+    expect(replySpecToPrompt({ kind: 'quote', productName: 'T-Shirt', priceRupees: 2500 }, ctx([]))).not.toContain(NO_GREETING);
   });
 });

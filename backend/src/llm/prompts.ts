@@ -35,6 +35,11 @@ export function replySpecToPrompt(spec: ComposedSpec, ctx: ComposeContext): stri
     // stitching (never supplied) and offered to "find a good deal" the engine had not sanctioned.
     `Say nothing about the product's quality, material or features unless the situation below states it, ` +
     `and never promise or hint at a further discount, a better deal, a gift or free delivery. ` +
+    // Added 2026-12-16 after the first live test: the history ends at the bot's own greeting (the
+    // message being answered is not in it), and 7 of 8 price answers opened with a second salaam.
+    (spec.kind !== 'greeting' && ctx.history?.length
+      ? `The chat is already under way: do not greet or say salaam again, go straight to the reply. `
+      : ``) +
     `Only output the message text, nothing else.\n\nSituation: `;
 
   // For multi-unit asks ("3 kitnay ki?"): state per-piece AND the exact total.
@@ -107,6 +112,10 @@ export function classifyPrompt(text: string, ctx: ClassifyContext): string {
     `Roman Urdu examples: "kitnay ka hai"=ask_price, "2000 me do"=make_offer offerRupees 2000 offerScope per_unit, ` +
     `"2 shirts 3000 me de do"=make_offer quantity 2 offerRupees 3000 offerScope total, ` +
     `"3 caps, 500 per piece"=make_offer quantity 3 offerRupees 500 offerScope per_unit, ` +
+    // Added 2026-12-16: "Mujhe double XXL chahiye" came back as quantity 2 and the bot quoted two pieces.
+    `A size is not a quantity: "double XL", "double XXL", "triple XL", "2XL", "XXL", "size 42" name a SIZE, ` +
+    `and quantity stays null unless they also say how many pieces ` +
+    `("double XXL chahiye"=add_to_order quantity null, "2 double XL de do"=add_to_order quantity 2). ` +
     `"ye wala do"=add_to_order, "theek hai"/"kr lo yr"/"chalo done"=accept, "nahi mehnga hai"=reject, "cash on delivery"=choose_cod, ` +
     `"ye cotton hai?"/"size kya hai"/"kaunse colors hain"=ask_product_info, ` +
     `"photo dikhao"/"tasveer bhejo"=ask_photo, ` +
