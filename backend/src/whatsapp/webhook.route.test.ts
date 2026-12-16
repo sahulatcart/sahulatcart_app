@@ -86,3 +86,75 @@ describe('POST /api/v1/webhook/whatsapp', () => {
     expect(r.headers['x-ratelimit-limit']).toBeUndefined();
   });
 });
+
+// Meta "coexistence": the shop number is also on the merchant's WhatsApp Business app.
+const echo = (id: string, to: string, text: string) => JSON.stringify({
+  object: 'whatsapp_business_account',
+  entry: [{ id: 'WABA1', changes: [{ field: 'smb_message_echoes', value: {
+    messaging_product: 'whatsapp', metadata: { display_phone_number: '923009999999', phone_number_id: 'PN1' },
+    message_echoes: [{ from: '923009999999', to, id, timestamp: '1760000100', type: 'text', text: { body: text } }],
+  } }] }],
+});
+const drain = async () => (await import('./webhook')).drainWebhooks(5_000);
+const chatOf = (waId: string) => {
+  const customer = fake.rows('customers').find((c) => c.wa_id === waId)!;
+  return fake.rows('conversations').find((c) => c.customer_id === customer.id)!;
+};
+
+describe('a reply the merchant sends from the WhatsApp Business app', () => {
+  it('an echo of a message we sent ourselves is ignored: the bot must never pause itself', async () => {
+    await drain();
+    const ours = fake.rows('messages').find((m) => m.direction === 'outbound' && m.sender === 'bot')!;
+    const count = fake.rows('messages').length;
+    const body = echo(ours.wa_message_id, '923001234567', ours.body);
+    expect((await post(body, sign(body))).statusCode).toBe(200);
+    await drain();
+    expect(fake.rows('messages')).toHaveLength(count);
+    expect(chatOf('923001234567').status).toBe('bot_active');
+  });
+
+  it('is filed in the chat as the merchant’s message and pauses the bot there', async () => {
+    await drain();
+    const stateBefore = chatOf('923001234567').current_state;
+    const usageBefore = JSON.stringify(fake.rows('message_usage'));
+    const body = echo('wamid.echo.1', '923001234567', 'ji bhai, main dekhta hoon');
+    expect((await post(body, sign(body))).statusCode).toBe(200);
+    await drain();
+    expect(fake.rows('webhook_events').find((e) => e.event_id === 'wamid.echo.1')).toMatchObject({ status: 'processed', payload: null });
+    expect(fake.rows('messages').at(-1)).toMatchObject({ direction: 'outbound', sender: 'agent', type: 'text', body: 'ji bhai, main dekhta hoon', wa_message_id: 'wamid.echo.1' });
+    expect(chatOf('923001234567')).toMatchObject({ status: 'human_takeover', current_state: 'handoff' });
+    expect(chatOf('923001234567').context.resume_state).toBe(stateBefore);
+    expect(JSON.stringify(fake.rows('message_usage'))).toBe(usageBefore); // free, and not sent by us: never on the meter
+  });
+
+  it('after it, the buyer’s next message is stored and the bot stays silent', async () => {
+    const repliesBefore = sent.texts.length;
+    const unreadBefore = chatOf('923001234567').unread_count ?? 0;
+    const body = payload('wamid.4', 'kitne ka hai');
+    expect((await post(body, sign(body))).statusCode).toBe(200);
+    await drain();
+    expect(sent.texts).toHaveLength(repliesBefore);
+    expect(chatOf('923001234567').unread_count).toBe(unreadBefore + 1);
+  });
+
+  it('Meta redelivering it files it once', async () => {
+    const count = fake.rows('messages').length;
+    const body = echo('wamid.echo.1', '923001234567', 'ji bhai, main dekhta hoon');
+    expect((await post(body, sign(body))).statusCode).toBe(200);
+    await drain();
+    expect(fake.rows('messages')).toHaveLength(count);
+  });
+
+  it('to someone who never wrote to the shop: the chat starts paused, they are not opted in, and nothing is sent', async () => {
+    const repliesBefore = sent.texts.length;
+    const body = echo('wamid.echo.2', '923004444444', 'salam, aap ka order ready hai');
+    expect((await post(body, sign(body))).statusCode).toBe(200);
+    await drain();
+    const customer = fake.rows('customers').find((c) => c.wa_id === '923004444444')!;
+    expect(customer.wa_opt_in_status ?? 'unknown').toBe('unknown');
+    expect(chatOf('923004444444')).toMatchObject({ merchant_id: 'M1', status: 'human_takeover', current_state: 'handoff' });
+    // Their 24-hour reply window was never opened, so the portal must not offer a free-form reply.
+    expect(new Date(chatOf('923004444444').window_expires_at).getTime()).toBeLessThanOrEqual(Date.now());
+    expect(sent.texts).toHaveLength(repliesBefore);
+  });
+});

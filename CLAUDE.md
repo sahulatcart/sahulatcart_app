@@ -92,7 +92,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **49 files, 561 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **49 files, 581 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -273,6 +273,35 @@ route files apply their own); the page is `admin/app/settings/whatsapp/`. Rules:
   name, address, description and hours to the number's WhatsApp profile, best effort, after the
   handshake. The address comes from `settings.kb.address` until P2 adds `merchants.address`; the
   picture is not pushed (needs Meta's upload API).
+
+### Numbers on the WhatsApp Business app (since 2026-12-16)
+
+Meta calls it coexistence: the merchant's number stays in their WhatsApp Business app and also
+works through the API. **Not yet proven against a real number.** Migration **0022**
+(`whatsapp_numbers.on_business_app`) is live since 2026-12-16.
+- **The popup must carry `extras.featureType: 'whatsapp_business_app_onboarding'`** (Embedded
+  Signup v4). Without it Meta refuses every number that is already on WhatsApp, inside the popup,
+  so nothing reaches the backend. It finishes with `FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING`, which
+  the page passes on as `hints.businessApp`.
+- **Never register such a number** (it already is; no PIN of ours exists). `connectWhatsApp()` skips
+  it when the popup's hint or `isOnBusinessApp()` says so, and `retryConnect()` reads the column.
+  `syncBusinessProfile()` skips it too: the profile is the merchant's own.
+- **A reply from the app pauses the bot.** `smb_message_echoes` → `handleEcho()` in `webhook.ts`
+  files it as `sender: 'agent'` and takes the chat over; "Hand back" in the inbox releases it. It
+  runs in the buyer's queue, is claimed as `item_type 'event'` (so the sweeper never replays it),
+  never bumps the meter, and ignores an echo whose id is already a message of ours. The Meta app
+  is subscribed to the `smb_message_echoes` webhook field since 2026-12-16 (Use cases → Customize →
+  Step 2. Production setup → Configure Webhooks); `history`, `smb_app_state_sync` and the
+  differently named `message_echoes` stay unsubscribed.
+- **We do not take the merchant's contacts or old chats.** `smb_app_data` is never called, and
+  `history` / `smb_app_state_sync` payloads are dropped unparsed (`NOT_ACCOUNT_EVENTS` in
+  `parse.ts`). A `history` payload can carry `message_echoes`; only the echo field is read.
+- **`PARTNER_REMOVED` carries our own business id in `entry.id`**; the merchant's account is
+  `value.waba_info.waba_id`. `ACCOUNT_OFFBOARDED` and a `disconnection_info.reason`
+  (`PRIMARY_INACTIVITY`: the app unopened for about 14 days) mean reconnect.
+- Buyers there can edit and delete messages (`rawType` `edit` / `revoke`): store-only, like reactions.
+- The handshake and the test order need a phone that is **not** the shop number
+  (`merchantPhoneIsShopNumber` on the status makes the page say so).
 
 ### Templates and the 24-hour cost rule (M4, since 2026-10-13)
 

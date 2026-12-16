@@ -24,6 +24,7 @@ function defaultMeta() {
     '/oauth/access_token': () => ok({ access_token: 'biz-token-1', token_type: 'bearer' }),
     '/debug_token': () => ok({ data: { expires_at: 0, granular_scopes: [{ scope: 'whatsapp_business_management', target_ids: ['WABA1'] }, { scope: 'whatsapp_business_messaging', target_ids: ['WABA1'] }] } }),
     '/WABA1/phone_numbers': () => ok({ data: [{ id: 'PN1', display_phone_number: '+92 300 1111111', verified_name: 'Ali Store', quality_rating: 'GREEN', name_status: 'APPROVED' }] }),
+    '/PN1': () => ok({ is_on_biz_app: false, platform_type: 'CLOUD_API', id: 'PN1' }),
     '/WABA1/subscribed_apps': () => ok({ success: true }),
     '/PN1/register': () => ok({ success: true }),
     '/PN1/messages': () => ok({ messages: [{ id: 'wamid.HANDSHAKE' }] }),
@@ -79,10 +80,13 @@ describe('connectWhatsApp', () => {
     for (const x of secrets) expect(String(x.ciphertext)).not.toContain('biz-token-1');
     expect(fake.db.rows('whatsapp_connect_attempts')[0]!.status).toBe('awaiting_handshake');
     // Order and shape of the Meta calls.
-    expect(calls.map((c) => c.url.pathname.split('/').slice(2).join('/'))).toEqual(['oauth/access_token', 'debug_token', 'WABA1/phone_numbers', 'WABA1/subscribed_apps', 'PN1/register']);
+    expect(calls.map((c) => c.url.pathname.split('/').slice(2).join('/'))).toEqual(['oauth/access_token', 'debug_token', 'WABA1/phone_numbers', 'PN1', 'WABA1/subscribed_apps', 'PN1/register']);
     expect(calls[0]!.url.searchParams.get('client_id')).toBe('APP');
-    expect(calls[4]!.body).toMatchObject({ messaging_product: 'whatsapp' });
-    expect(String(calls[4]!.body!.pin)).toMatch(/^\d{6}$/);
+    expect(calls[3]!.url.searchParams.get('fields')).toBe('is_on_biz_app');
+    expect(calls[5]!.body).toMatchObject({ messaging_product: 'whatsapp' });
+    expect(String(calls[5]!.body!.pin)).toMatch(/^\d{6}$/);
+    expect(s.onBusinessApp).toBe(false);
+    expect(s.merchantPhoneIsShopNumber).toBe(false);
   });
 
   it('every call made with the business token carries appsecret_proof and the token in a header', async () => {
@@ -189,6 +193,65 @@ describe('connectWhatsApp', () => {
   it('refuses when Meta is not configured', async () => {
     cfg.META_APP_ID = undefined;
     expect((await failure(connect({ code: 'X' }))).code).toBe('meta_not_configured');
+  });
+});
+
+describe('a number that is also on the WhatsApp Business app (Meta "coexistence")', () => {
+  const registered = () => calls.some((c) => c.url.pathname.endsWith('/PN1/register'));
+  beforeEach(() => { meta['/PN1'] = () => ok({ is_on_biz_app: true, platform_type: 'CLOUD_API', id: 'PN1' }); });
+
+  it('is never registered (Meta: it already is), keeps no PIN, and asks for no contacts or old chats', async () => {
+    const s = await connect({ code: 'CODE-1', hints: { wabaId: 'WABA1', phoneNumberId: 'PN1' } });
+    expect(s.status).toBe('connecting');
+    expect(s.onBusinessApp).toBe(true);
+    expect(registered()).toBe(false);
+    expect(calls.some((c) => c.url.pathname.endsWith('/WABA1/subscribed_apps'))).toBe(true);
+    expect(calls.some((c) => c.url.pathname.endsWith('/smb_app_data'))).toBe(false);
+    expect(fake.db.rows('whatsapp_secrets').map((x) => x.kind)).toEqual(['access_token']);
+    expect(numberRow().on_business_app).toBe(true);
+    expect(fake.db.rows('whatsapp_connect_attempts')[0]!.status).toBe('awaiting_handshake');
+  });
+
+  it('the popup saying so is enough when Meta will not answer the check', async () => {
+    meta['/PN1'] = () => graphErr(100, 'Unsupported get request');
+    const s = await connect({ code: 'CODE-1', hints: { wabaId: 'WABA1', phoneNumberId: 'PN1', businessApp: true } });
+    expect(registered()).toBe(false);
+    expect(s.onBusinessApp).toBe(true);
+  });
+
+  it('Retry does not register it either', async () => {
+    meta['/WABA1/subscribed_apps'] = () => graphErr(200, 'Permissions error');
+    expect((await connect({ code: 'CODE-1' })).status).toBe('needs_attention');
+    meta['/WABA1/subscribed_apps'] = () => ok({ success: true });
+    expect((await retryConnect(fake.db.client, ctx)).status).toBe('connecting');
+    expect(registered()).toBe(false);
+  });
+
+  it('its WhatsApp profile stays the merchant’s own: we never overwrite it', async () => {
+    await connect({ code: 'CODE-1' });
+    calls = [];
+    expect(await syncBusinessProfile(fake.db.client, 'M1')).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('what the page needs to explain the handshake', () => {
+  it('says when the phone saved in the shop profile is the shop number itself: a number cannot message itself', async () => {
+    fake.db.rows('merchants')[0]!.phone = '0300 1111111';
+    expect((await connect({ code: 'CODE-1' })).merchantPhoneIsShopNumber).toBe(true);
+  });
+
+  it('a number row that cannot be saved is an error, not a silent "not connected", and the token is discarded', async () => {
+    const from = fake.db.from.bind(fake.db);
+    fake.db.from = ((table: string) => {
+      const q = from(table);
+      if (table === 'whatsapp_numbers') q.upsert = (() => Promise.resolve({ data: null, error: { code: 'PGRST204', message: "Could not find the 'on_business_app' column" } })) as never;
+      return q;
+    }) as typeof fake.db.from;
+    const err = await failure(connect({ code: 'CODE-1' }));
+    expect(err.code).toBe('save_failed');
+    expect(fake.db.rows('whatsapp_secrets').filter((x) => x.kind === 'access_token')).toHaveLength(0);
+    expect(fake.db.rows('whatsapp_connect_attempts')[0]!.status).toBe('failed');
   });
 });
 

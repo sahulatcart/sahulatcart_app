@@ -135,6 +135,20 @@ export async function listPhoneNumbers(wabaId: string, token: string): Promise<P
   }));
 }
 
+/**
+ * Is this number also on the merchant's WhatsApp Business app (Meta's "coexistence")? Such a number
+ * is already registered and must never be registered again. Null when Meta would not say; the
+ * caller then goes by what the signup popup reported.
+ */
+export async function isOnBusinessApp(phoneNumberId: string, token: string): Promise<boolean | null> {
+  try {
+    const json = await graph<{ is_on_biz_app?: boolean }>(phoneNumberId, token, { query: { fields: 'is_on_biz_app' } });
+    return typeof json.is_on_biz_app === 'boolean' ? json.is_on_biz_app : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A.4 — subscribe our app to the WABA's webhooks. */
 export async function subscribeApp(wabaId: string, token: string): Promise<void> {
   await graph<{ success?: boolean }>(`${wabaId}/subscribed_apps`, token, { method: 'POST' });

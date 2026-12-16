@@ -10,6 +10,10 @@ import { useToast } from './Toast';
  * a window message, the ids the merchant picked; the browser forwards only those to the backend,
  * which verifies them against the token. Connection is proven by the merchant texting their own
  * shop number (the handshake), which this page waits for by polling.
+ *
+ * The popup is opened with `featureType: 'whatsapp_business_app_onboarding'`, so a number that is
+ * already on the WhatsApp Business app can be connected and keeps working in the app (Meta calls
+ * this coexistence). Without it Meta refuses every number that is already on WhatsApp.
  */
 
 interface Config { metaAppId: string | null; embeddedSignupConfigId: string | null; graphVersion: string }
@@ -19,6 +23,7 @@ interface Status {
   qualityRating?: string; messagingTier?: string; verifiedNameStatus?: string | null;
   flagReason?: string | null; message?: string | null; lastTestAt?: string | null;
   awaitingHandshake?: boolean; pinRequired?: boolean; isTestNumber?: boolean; merchantPhone?: string | null;
+  onBusinessApp?: boolean; merchantPhoneIsShopNumber?: boolean;
   templates?: { name: string; status: string; rejectionReason: string | null }[];
 }
 interface NumberChoice { id: string; displayPhone: string; verifiedName: string | null }
@@ -53,7 +58,7 @@ export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [choices, setChoices] = useState<NumberChoice[] | null>(null);
   const [pin, setPin] = useState('');
-  const hints = useRef<{ wabaId?: string; phoneNumberId?: string }>({});
+  const hints = useRef<{ wabaId?: string; phoneNumberId?: string; businessApp?: boolean }>({});
   const lastCode = useRef<string | null>(null);
 
   const load = useCallback(() => apiJson<Status>('/api/v1/admin/whatsapp').then(setSt).catch(() => {}), []);
@@ -76,7 +81,8 @@ export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
       try {
         const data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
         if (data?.type !== 'WA_EMBEDDED_SIGNUP') return;
-        if (data.event === 'FINISH') hints.current = { wabaId: data.data?.waba_id, phoneNumberId: data.data?.phone_number_id };
+        // Meta finishes a WhatsApp Business app number under its own event name; the backend must know, so it never registers that number.
+        if (data.event === 'FINISH' || data.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING') hints.current = { wabaId: data.data?.waba_id, phoneNumberId: data.data?.phone_number_id, businessApp: data.event !== 'FINISH' };
         if (data.event === 'CANCEL') setBusy(null);
       } catch { /* not our message */ }
     };
@@ -110,7 +116,7 @@ export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
         lastCode.current = code;
         void postConnect(code);
       },
-      { config_id: cfg.embeddedSignupConfigId, response_type: 'code', override_default_response_type: true, extras: { sessionInfoVersion: '3', setup: {} } }
+      { config_id: cfg.embeddedSignupConfigId, response_type: 'code', override_default_response_type: true, extras: { setup: {}, featureType: 'whatsapp_business_app_onboarding', sessionInfoVersion: '3' } }
     );
   }
 
@@ -177,7 +183,8 @@ export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
           <p className="hint" style={{ marginTop: 6 }}>You will log in to Facebook in Meta&rsquo;s window, choose or create your WhatsApp Business account, and pick the number. It takes about two minutes.</p>
           <ul className="hint" style={{ margin: '10px 0 0 18px', display: 'grid', gap: 4 }}>
             <li>A Facebook login that manages your business.</li>
-            <li>A phone number that is <strong>not</strong> already used in the WhatsApp app (or a new SIM).</li>
+            <li>Your shop&rsquo;s phone number. If it is on the <strong>WhatsApp Business app</strong>, you keep the app and your chats: update the app first, and Meta will show a code to confirm there. A number on ordinary WhatsApp must be moved to the WhatsApp Business app before it can connect.</li>
+            <li>For a number on the app: broadcast lists and disappearing messages stop working after you connect, and WhatsApp Web has to be linked again.</li>
             <li>A payment method added to your WhatsApp Business account in Meta Business Manager, or Meta will not deliver messages.</li>
             <li>The display name must be your real shop name; Meta rejects made-up or generic names.</li>
           </ul>
@@ -195,6 +202,7 @@ export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
           <div className="mono" style={{ fontSize: 24, margin: '12px 0', fontWeight: 500 }}>{pretty(st.displayPhone)}</div>
           {st.displayPhone && <a className="btn ghost" href={`https://wa.me/${st.displayPhone}?text=hi`} target="_blank" rel="noreferrer"><Smartphone aria-hidden /> Open WhatsApp</a>}
           <p className="hint" style={{ marginTop: 12 }}>When our reply arrives on your phone, this page will show the number as connected. This proves messages reach us and that we can answer from your number.</p>
+          {st.merchantPhoneIsShopNumber && <div className="callout mt-2 mb-0"><div className="ico"><AlertTriangle aria-hidden /></div><div className="grow">The phone saved in your shop profile is this shop number, and a number cannot message itself. Save a different WhatsApp number (your personal one) as your phone in the shop profile, then send the message from that phone.{!embedded && <> <a href="/onboarding">Open shop profile</a></>}</div></div>}
           {st.isTestNumber && <div className="callout" style={{ marginTop: 12 }}><div className="ico"><AlertTriangle aria-hidden /></div><div>This is Meta&rsquo;s test number. Your phone must be one of its five test recipients (Meta dashboard → WhatsApp → API Setup), or Meta refuses the reply.</div></div>}
           <div className="hint" style={{ marginTop: 12, display: 'inline-flex', alignItems: 'center', gap: 6 }}><RefreshCw size={14} aria-hidden /> Waiting for your message…</div>
         </div>
@@ -231,6 +239,7 @@ export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
             <dt>Limit</dt><dd>{TIER[st.messagingTier ?? 'unverified'] ?? st.messagingTier}</dd>
             <dt>Last checked</dt><dd>{dt(st.lastTestAt)}</dd>
           </dl>
+          {st.onBusinessApp && <div className="callout mt-2 mb-0"><div className="ico"><Smartphone aria-hidden /></div><div className="grow">This number also works in your WhatsApp Business app. When you reply to a customer from the app, the bot pauses on that chat until you press &ldquo;Hand back&rdquo; in the inbox. Switch off the app&rsquo;s greeting and away messages: each one counts as your reply and pauses the bot. Open the app at least once every two weeks, or WhatsApp disconnects the number from here.</div></div>}
           <h3 style={{ marginTop: 18 }}>Pre-approved messages</h3>
           <p className="hint">Used only when a buyer&rsquo;s 24-hour window has closed and you press the paid button on an order. Meta reviews each one.</p>
           {(st.templates ?? []).length === 0 && <div className="hint">Being created&hellip; they appear here within a minute of connecting.</div>}

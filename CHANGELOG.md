@@ -52,6 +52,82 @@ read-only, from `messages`, `webhook_events`, `message_usage` and `notifications
   forever with no `processed_at`. That is by design; the replay sweeper only takes
   `item_type = 'message'` (`webhook.ts`), so they are not stuck work.
 
+## 2026-12-16 — Connect a number that is already on the WhatsApp Business app
+
+**Not committed, not deployed, never run against a real number.** Migration 0022 **is applied**
+(13:35 PKT, `npm run db:migrate`; the runner skipped the 21 recorded ones and applied only 0022).
+Checked after: the one existing number reads `on_business_app: false`, `/healthz` 200.
+
+**Why merchants could not connect their existing number.** `whatsapp_connect_attempts` in the live
+database has **zero rows**, so no attempt ever reached our backend: every one died inside Meta's
+popup. The Connect button opened the standard Embedded Signup, which refuses a number that is
+already on WhatsApp (Meta's popup errors 3441070 / 3441072, "partner does not support Business app
+numbers"). Meta has a second mode for those numbers ("coexistence": the number stays in the
+merchant's WhatsApp Business app and also works through the API). It was never switched on.
+
+**Built.**
+- Portal: the popup is opened with `extras.featureType: 'whatsapp_business_app_onboarding'` (still
+  Embedded Signup v4, no `version` key). It finishes with the event
+  `FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING`, not `FINISH`; the page now reads both and passes
+  `hints.businessApp`. The requirement that said "a number not already used in WhatsApp" is gone.
+- Connect: `isOnBusinessApp()` asks Meta (`GET /{number}?fields=is_on_biz_app`); either that or the
+  popup's hint skips **registration** (Meta: the number is already registered; registering it is
+  the one mistake that cannot be undone). No PIN is stored. `whatsapp_numbers.on_business_app`
+  (migration **0022**) records it; Retry honours it; the WhatsApp profile is never overwritten.
+- Webhook: `smb_message_echoes` (what the merchant sends from the app) is filed in the chat as the
+  merchant's message and **takes the chat over**, like the inbox's Take over button. "Hand back"
+  releases it. No meter bump, nothing sent. An echo to someone who never wrote creates a paused
+  chat with a closed window and no opt-in.
+- Buyers on such numbers can edit and delete messages (`type: 'edit'` / `'revoke'`): stored only.
+- `account_update`: `ACCOUNT_OFFBOARDED` and `PARTNER_REMOVED` with a `disconnection_info.reason`
+  (the app unopened for ~14 days is `PRIMARY_INACTIVITY`) flag the number for a reconnect.
+
+**Found on the way, and fixed.**
+- **The `PARTNER_REMOVED` handler could never have matched a real payload.** For that event
+  `entry.id` is *our* business id and the merchant's account is in `value.waba_info.waba_id`. The
+  handler looked the number up by `entry.id`, so a merchant removing us would have left the number
+  showing "connected". The test had passed because it used the WABA id as the entry id.
+- **The `whatsapp_numbers` upsert in connect was unchecked.** A failed save returned "not connected"
+  with no reason. It is now 500 `save_failed` and the token is discarded. This is also what a
+  deploy before migration 0022 produces, loudly.
+
+**Dead ends.**
+- The web-fetch agent returned Meta's coexistence page cut off at about 40k of 69k characters and
+  **summarised the rest without saying so**; the webhook payload shapes were in the missing part.
+  Fetching the page's public `.md` form with curl gave the whole text. Do that for long Meta docs.
+- Meta's doc does not say whether the app's automatic greeting and away messages come back as
+  echoes. If they do, each one pauses the bot. The page tells the merchant to switch them off;
+  check it in the first real test.
+- Meta's doc says the contacts/history sync must be *started* within 24 hours, not that it must be
+  done. **We do not ask for either** (`smb_app_data` is never called; `history` and
+  `smb_app_state_sync` payloads are dropped unparsed): the merchant's phone contacts and six months
+  of old chats are not ours to hold. If a real number drops off a day after connecting, this is the
+  first thing to suspect.
+
+**Open, all the owner's.**
+1. ~~Apply `db/migrations/0022_whatsapp_business_app.sql` before the deploy.~~ Done, above.
+2. ~~Subscribe `smb_message_echoes` in the Meta app dashboard.~~ Done 13:37 PKT through the owner's
+   Chrome, and still "Subscribed" after a reload. **Where it is:** the dashboard has no
+   "WhatsApp → Configuration" menu any more. It is Use cases → Customize → Basic setup →
+   **Step 2. Production setup → Configure Webhooks** (Other tools → Tools → "Configure webhooks"
+   lands there), and the field list only shows once that section is expanded. The field is
+   subscribed at **v27.0**, Meta's default for a new subscription; the four older ones (`messages`,
+   `account_update`, `message_template_status_update`, `phone_number_quality_update`) are still at
+   v26.0 and were not touched. `history` and `smb_app_state_sync` are left unsubscribed on purpose.
+   There is also a field called plain `message_echoes`; that is a different one, leave it off.
+3. Test with one real Pakistani number on the WhatsApp Business app (2.24.17 or newer). Third-party
+   sources say Pakistan is supported; Meta's page does not list countries.
+4. Check the number still works the next day (the skipped sync, above).
+
+Verified here, on top of PR #66: both typechecks, admin lint, `next build`, backend suite 49 files /
+581 tests. Two failures on the way that were not this change, so nobody chases them again:
+- One run of the suite failed `gemini.test.ts` "gives up by the deadline" (a 400 ms wall-clock
+  test, run right after two typechecks); it passed alone three times and in every later full run.
+- One `next build` failed in `app/layout.tsx` with "An error occurred in `next/font`… Cannot read
+  properties of null (reading '1')". That is the build downloading the three Google fonts and one
+  answer coming back unusable; the same tree built before and straight after. Retry before reading
+  anything into it.
+
 ## 2026-12-16 — Meta's data-handling answer cannot be edited between reviews
 
 Looked in the Meta app dashboard (app 1004648189091220, Live) through the owner's Chrome, to add

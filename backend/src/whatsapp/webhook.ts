@@ -15,7 +15,7 @@ import { runOrchestrator } from '../orchestrator/orchestrator';
 import { serialize } from '../lib/keyed-queue';
 import { handleConnectHandshake } from './connect';
 import { bumpUsage, chargeLlmCall, DEFAULT_LLM_DAILY_CAP, withLlmBudget } from '../lib/usage';
-import type { AccountEvent, NormalizedMessage, NormalizedStatus, WebhookPayload } from './types';
+import type { AccountEvent, NormalizedEcho, NormalizedMessage, NormalizedStatus, WebhookPayload } from './types';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -66,19 +66,18 @@ async function resolveTenant(db: SupabaseClient, phoneNumberId: string): Promise
 }
 
 /**
- * Run one claimed message in its buyer's queue (never two at once for the same buyer) and
+ * Run one claimed item in its buyer's queue (never two at once for the same buyer) and
  * record the outcome on its webhook_events row. Never rejects.
  */
-function dispatch(db: SupabaseClient, t: Tenant, msg: NormalizedMessage): Promise<void> {
-  const id = msg.waMessageId;
+function inBuyerQueue(db: SupabaseClient, id: string, merchantId: string, buyer: string, what: string, work: () => Promise<void>): Promise<void> {
   const mark = async (patch: Record<string, unknown>) => { await db.from('webhook_events').update(patch).eq('event_id', id); };
-  const done = serialize(`${t.merchant_id}:${msg.from}`, () => handleInboundMessage(db, t, msg))
+  const done = serialize(`${merchantId}:${buyer}`, work)
     .then(
       // The stored copy of the message was only needed for a replay — drop it once processed.
       () => mark({ status: 'processed', processed_at: new Date().toISOString(), payload: null }),
       (e: unknown) => {
         const err = e instanceof Error ? e.message : String(e);
-        logger.error({ err, eventId: id }, 'inbound message failed');
+        logger.error({ err, eventId: id }, `${what} failed`);
         return mark({ status: 'error', error: err.slice(0, 500) });
       }
     )
@@ -88,13 +87,25 @@ function dispatch(db: SupabaseClient, t: Tenant, msg: NormalizedMessage): Promis
   return done;
 }
 
+function dispatch(db: SupabaseClient, t: Tenant, msg: NormalizedMessage): Promise<void> {
+  return inBuyerQueue(db, msg.waMessageId, t.merchant_id, msg.from, 'inbound message', () => handleInboundMessage(db, t, msg));
+}
+
+/** The same queue as the buyer's own messages, so a phone reply and an inbound never race over one chat. */
+function dispatchEcho(db: SupabaseClient, t: Tenant, echo: NormalizedEcho): Promise<void> {
+  return inBuyerQueue(db, echo.waMessageId, t.merchant_id, echo.to, 'phone reply', () => handleEcho(db, t, echo));
+}
+
 export async function upsertCustomer(
   db: SupabaseClient,
   merchantId: string,
   waId: string,
-  name: string | null
+  name: string | null,
+  /** False when the merchant wrote to them first (a phone reply): they were not seen and did not opt in. */
+  wroteToUs = true
 ): Promise<{ id: string } | null> {
-  const row: Record<string, unknown> = { merchant_id: merchantId, wa_id: waId, last_seen_at: new Date().toISOString() };
+  const row: Record<string, unknown> = { merchant_id: merchantId, wa_id: waId };
+  if (wroteToUs) row.last_seen_at = new Date().toISOString();
   if (name) row.name = name;
   const { data, error } = await db
     .from('customers')
@@ -107,7 +118,7 @@ export async function upsertCustomer(
   }
   // P5 (FR-P5.3): writing to the shop is the opt-in. Only an unknown customer is marked, so a
   // later STOP ('out') is never undone by their next message.
-  if ((data.wa_opt_in_status ?? 'unknown') === 'unknown') {
+  if (wroteToUs && (data.wa_opt_in_status ?? 'unknown') === 'unknown') {
     await db.from('customers').update({ wa_opt_in_status: 'in', wa_opt_in_source: 'inbound_message', wa_opt_in_at: new Date().toISOString() }).eq('id', data.id);
   }
   return data;
@@ -117,7 +128,9 @@ async function getOrCreateConversation(
   db: SupabaseClient,
   merchantId: string,
   customerId: string,
-  whatsappNumberId: string
+  whatsappNumberId: string,
+  /** False when the buyer has not written: their 24-hour reply window is not open. */
+  windowOpen = true
 ): Promise<{ id: string } | null> {
   const existing = await db
     .from('conversations')
@@ -138,7 +151,7 @@ async function getOrCreateConversation(
       whatsapp_number_id: whatsappNumberId,
       status: 'bot_active',
       current_state: 'greeting',
-      window_expires_at: new Date(Date.now() + WINDOW_MS).toISOString(),
+      window_expires_at: new Date(Date.now() + (windowOpen ? WINDOW_MS : 0)).toISOString(),
     })
     .select('id')
     .single();
@@ -219,6 +232,48 @@ async function handleInboundMessage(
   );
 }
 
+/**
+ * The merchant answered a buyer from the WhatsApp Business app (the number is on the app and on
+ * the API at once; Meta calls it coexistence). The reply is filed in the chat as theirs and the
+ * chat is taken over, exactly as the inbox's Take over button does it: the bot must never talk
+ * over the merchant. "Hand back" in the inbox releases it. Nothing is sent, and nothing goes on
+ * the meter: messages from the app are free and are not ours.
+ */
+async function handleEcho(db: SupabaseClient, tenant: Tenant, echo: NormalizedEcho): Promise<void> {
+  // A message we sent ourselves is already filed under this id. Meta says echoes are only for the
+  // app, but if one ever came back for an API send, pausing would silence the bot after every reply.
+  const { data: ours } = await db.from('messages').select('id').eq('wa_message_id', echo.waMessageId).limit(1).maybeSingle();
+  if (ours) return;
+
+  const customer = await upsertCustomer(db, tenant.merchant_id, echo.to, null, false);
+  if (!customer) throw new Error('customer upsert failed');
+  const convo = await getOrCreateConversation(db, tenant.merchant_id, customer.id, tenant.id, false);
+  if (!convo) throw new Error('conversation create failed');
+
+  const { error: insertErr } = await db.from('messages').insert({
+    conversation_id: convo.id,
+    merchant_id: tenant.merchant_id,
+    direction: 'outbound',
+    sender: 'agent',
+    type: echo.type,
+    raw_type: echo.rawType,
+    body: echo.text,
+    wa_message_id: echo.waMessageId,
+    status: 'sent',
+    raw: echo.raw,
+  });
+  if (insertErr) throw new Error(`phone reply not stored: ${insertErr.message}`);
+
+  const { data: chat } = await db.from('conversations').select('status, current_state, context').eq('id', convo.id).single();
+  const patch: Record<string, unknown> = { last_message_at: new Date().toISOString() };
+  if (chat?.status === 'bot_active') {
+    const context = { ...((chat.context ?? {}) as Record<string, unknown>) };
+    if (chat.current_state !== 'handoff') context.resume_state = chat.current_state;
+    Object.assign(patch, { status: 'human_takeover', current_state: 'handoff', context });
+  }
+  await db.from('conversations').update(patch).eq('id', convo.id);
+}
+
 async function handleStatus(db: SupabaseClient, st: NormalizedStatus): Promise<void> {
   // A status that can't be recorded is applied anyway; only a known duplicate is skipped.
   if ((await claimEvent(db, `${st.waMessageId}:${st.status}`, 'status', st)) === 'duplicate') return;
@@ -226,7 +281,7 @@ async function handleStatus(db: SupabaseClient, st: NormalizedStatus): Promise<v
 }
 
 /** One change of a payload whose messages are durably recorded and ready to process. */
-export interface ClaimedChange { tenant: Tenant; messages: NormalizedMessage[]; statuses: NormalizedStatus[] }
+export interface ClaimedChange { tenant: Tenant; messages: NormalizedMessage[]; statuses: NormalizedStatus[]; echoes: NormalizedEcho[] }
 /** An account-level event with its webhook_events id, so it can be marked processed. */
 export interface ClaimedEvent { eventId: string; event: AccountEvent }
 
@@ -274,15 +329,23 @@ export async function claimWebhookPayload(
       if (claim === 'new') messages.push(msg);
       if (claim === 'failed') complete = false; // left for Meta's redelivery, not processed now
     }
-    changes.push({ tenant, messages, statuses: change.statuses });
+    // The merchant's own replies from the WhatsApp Business app. Claimed for the dedupe, but never
+    // replayed: a lost one only means the bot is not paused on that one chat.
+    const echoes: NormalizedEcho[] = [];
+    for (const echo of change.echoes) {
+      const claim = await claimEvent(db, echo.waMessageId, 'event', { phoneNumberId: change.phoneNumberId, echo });
+      if (claim === 'new') echoes.push(echo);
+      if (claim === 'failed') complete = false;
+    }
+    changes.push({ tenant, messages, statuses: change.statuses, echoes });
   }
   return { changes, events, complete };
 }
 
 /** After the ACK: run the claimed messages (each in its buyer's queue), statuses and account events. */
 export async function processClaimed(changes: ClaimedChange[], db = getServiceClient(), events: ClaimedEvent[] = []): Promise<void> {
-  for (const { tenant, messages, statuses } of changes) {
-    await Promise.all(messages.map((msg) => dispatch(db, tenant, msg)));
+  for (const { tenant, messages, statuses, echoes } of changes) {
+    await Promise.all([...messages.map((msg) => dispatch(db, tenant, msg)), ...echoes.map((echo) => dispatchEcho(db, tenant, echo))]);
     for (const st of statuses) await handleStatus(db, st);
   }
   for (const { eventId, event } of events) {

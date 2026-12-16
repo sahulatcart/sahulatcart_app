@@ -692,3 +692,14 @@ describe('chat memory (P8, FR-P8.5)', () => {
     expect(r).not.toContain('500');
   });
 });
+
+describe('edited and deleted messages (numbers on the WhatsApp Business app)', () => {
+  it('are stored only, never answered: the bot already replied to the original', async () => {
+    for (const rawType of ['edit', 'revoke']) {
+      const id = `in.${++seq}`;
+      await runOrchestrator(db.client, ctx, { waMessageId: id, from: WA, type: 'text', rawType, text: rawType === 'edit' ? '3 chahiye' : null, profileName: null, raw: { id, from: WA, type: rawType } } as NormalizedMessage);
+    }
+    expect(h.sent).toHaveLength(0);
+    expect(h.classifyCalls).toBe(0);
+  });
+});

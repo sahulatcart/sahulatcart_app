@@ -90,12 +90,24 @@ async function onQualityUpdate(db: SupabaseClient, ev: AccountEvent): Promise<vo
   if (Object.keys(patch).length) await patchNumbers(db, rows, patch);
 }
 
-/** `account_update`: { phone_number?, event, ban_info?, restriction_info? }. */
+/**
+ * `account_update`: { phone_number?, event, ban_info?, restriction_info?, waba_info?, disconnection_info? }.
+ * For the partner events (PARTNER_REMOVED) `entry.id` is OUR business and the merchant's account is
+ * in `waba_info.waba_id`; for every other event `entry.id` is the account itself.
+ */
 async function onAccountUpdate(db: SupabaseClient, ev: AccountEvent): Promise<void> {
-  const v = ev.value as { event?: string; ban_info?: { waba_ban_state?: string; waba_ban_date?: string }; restriction_info?: { restriction_type?: string; expiration?: string }[]; violation_info?: { violation_type?: string } };
-  const rows = await numbersForWaba(db, ev.wabaId);
+  const v = ev.value as {
+    event?: string;
+    ban_info?: { waba_ban_state?: string; waba_ban_date?: string };
+    restriction_info?: { restriction_type?: string; expiration?: string }[];
+    violation_info?: { violation_type?: string };
+    waba_info?: { waba_id?: string };
+    disconnection_info?: { reason?: string; initiated_by?: string };
+  };
+  const wabaId = v.waba_info?.waba_id ?? ev.wabaId;
+  const rows = await numbersForWaba(db, wabaId);
   if (!rows.length) {
-    logger.warn({ wabaId: ev.wabaId, event: v.event }, 'account update for a WABA we do not hold');
+    logger.warn({ wabaId, event: v.event }, 'account update for a WABA we do not hold');
     return;
   }
   const merchants = rows.map((r) => r.merchant_id);
@@ -110,12 +122,21 @@ async function onAccountUpdate(db: SupabaseClient, ev: AccountEvent): Promise<vo
       await tellFounders(db, merchants, 'policy', 'Meta restricted WhatsApp, bot stopped', `Meta restricted this shop's WhatsApp Business account (${reason}). Only the owner can see Meta's reason and appeal, in Meta Business Manager; ask them to start the appeal.`, v.event);
       break;
     }
-    case 'PARTNER_REMOVED': {
-      const message = 'Sahulatcart was removed from this WhatsApp Business account in Meta Business Manager. Reconnect from Settings → WhatsApp to continue.';
+    // Both end our access. A number that is also on the WhatsApp Business app sends them with a
+    // reason (or as ACCOUNT_OFFBOARDED) when the merchant, or WhatsApp itself, cuts the link.
+    case 'PARTNER_REMOVED':
+    case 'ACCOUNT_OFFBOARDED': {
+      const product = loadConfig().PRODUCT_NAME;
+      const reason = v.disconnection_info?.reason ?? (v.event === 'ACCOUNT_OFFBOARDED' ? v.event : undefined);
+      const message =
+        reason === 'PRIMARY_INACTIVITY' ? `WhatsApp disconnected this number from ${product} because the WhatsApp Business app was not opened for about 14 days. Open the app on your phone, then Reconnect from Settings → WhatsApp.`
+        : reason ? `This number was disconnected from ${product} on the WhatsApp side (${reason}). Reconnect from Settings → WhatsApp to continue.`
+        : 'Sahulatcart was removed from this WhatsApp Business account in Meta Business Manager. Reconnect from Settings → WhatsApp to continue.';
       await patchNumbers(db, rows, { status: 'needs_attention', flag_reason: 'token', attention_message: message });
       await notifyMerchants(db, merchants, 'system', 'WhatsApp disconnected', message, { action: 'reconnect_whatsapp', event: v.event });
-      const product = loadConfig().PRODUCT_NAME;
-      await tellFounders(db, merchants, 'token', `Removed from WhatsApp, bot stopped`, `The owner removed ${product} from their WhatsApp Business account in Meta Business Manager. Ask whether that was deliberate; reconnecting in Settings → WhatsApp restores the bot.`, v.event);
+      await tellFounders(db, merchants, 'token', `Removed from WhatsApp, bot stopped`, reason
+        ? `This shop's number was disconnected from ${product} on the WhatsApp side (${reason}, by ${v.disconnection_info?.initiated_by ?? 'unknown'}). Reconnecting in Settings → WhatsApp restores the bot.`
+        : `The owner removed ${product} from their WhatsApp Business account in Meta Business Manager. Ask whether that was deliberate; reconnecting in Settings → WhatsApp restores the bot.`, v.event);
       break;
     }
     case 'VERIFIED_ACCOUNT':
