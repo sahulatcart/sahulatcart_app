@@ -1,4 +1,4 @@
-import type { ComposeContext, ComposedSpec } from './types';
+import type { ClassifyContext, ComposeContext, ComposedSpec } from './types';
 
 /**
  * Build the compose prompt from a structured ReplySpec. The LLM only PHRASES the
@@ -31,6 +31,10 @@ export function replySpecToPrompt(spec: ComposedSpec, ctx: ComposeContext): stri
     `Reply in short, natural Roman Urdu (Urdu in Latin letters), warm and conversational, like a real dukaandar. ` +
     STYLE_TONE[ctx.style ?? 'standard'] +
     `Use "Rs" for prices (never the ₹ symbol). Keep it to 1-2 short sentences. Do NOT invent prices or products. ` +
+    // Added 2026-12-03 after a live run: asked only to hold a price, the model praised the cloth and
+    // stitching (never supplied) and offered to "find a good deal" the engine had not sanctioned.
+    `Say nothing about the product's quality, material or features unless the situation below states it, ` +
+    `and never promise or hint at a further discount, a better deal, a gift or free delivery. ` +
     `Only output the message text, nothing else.\n\nSituation: `;
 
   // For multi-unit asks ("3 kitnay ki?"): state per-piece AND the exact total.
@@ -54,7 +58,7 @@ export function replySpecToPrompt(spec: ComposedSpec, ctx: ComposeContext): stri
       s = `The customer is haggling on "${spec.productName}". Counter-offer exactly Rs ${spec.priceRupees}${spec.final ? ' and gently say this is your final/best price ("last price")' : ''}. Name this exact figure, sound flexible but firm.` + qty(spec);
       break;
     case 'accept':
-      s = `Happily agree to sell "${spec.productName}" at exactly Rs ${spec.priceRupees}. Confirm the deal warmly and name this exact figure.` + qty(spec);
+      s = `Happily agree to sell "${spec.productName}" at exactly Rs ${spec.priceRupees}. Confirm the deal warmly and name this exact figure. Do not say the order is confirmed or placed yet; their delivery details are still needed.` + qty(spec);
       break;
     case 'hold':
       s = `Politely decline to lower the price further on "${spec.productName}"; restate Rs ${spec.priceRupees} as the price. Stay friendly, no pressure. Name this exact figure.` + qty(spec);
@@ -88,4 +92,48 @@ export function replySpecToPrompt(spec: ComposedSpec, ctx: ComposeContext): stri
       break;
   }
   return persona + s + historyBlock(ctx.history);
+}
+
+// ── Prompts every provider sends unchanged. They live here, not in a provider's client, so that
+// switching provider changes the API call and never the wording the bot was tested with. ──
+
+export function classifyPrompt(text: string, ctx: ClassifyContext): string {
+  return (
+    `You classify a Pakistani shopper's WhatsApp message for a shop bot. ` +
+    `Catalog products: ${ctx.productNames.join(', ') || '(none)'}. ` +
+    `Return the intent, the product they refer to (productQuery, match to catalog if possible), ` +
+    `quantity, any price they OFFER in rupees (offerRupees, number only; null if none), ` +
+    `offerScope ("total" if the price is for ALL units together, "per_unit" if it is per piece; null when no offer), and language. ` +
+    `Roman Urdu examples: "kitnay ka hai"=ask_price, "2000 me do"=make_offer offerRupees 2000 offerScope per_unit, ` +
+    `"2 shirts 3000 me de do"=make_offer quantity 2 offerRupees 3000 offerScope total, ` +
+    `"3 caps, 500 per piece"=make_offer quantity 3 offerRupees 500 offerScope per_unit, ` +
+    `"ye wala do"=add_to_order, "theek hai"/"kr lo yr"/"chalo done"=accept, "nahi mehnga hai"=reject, "cash on delivery"=choose_cod, ` +
+    `"ye cotton hai?"/"size kya hai"/"kaunse colors hain"=ask_product_info, ` +
+    `"photo dikhao"/"tasveer bhejo"=ask_photo, ` +
+    `"return policy kya hai"/"delivery kitne din"/"dukaan kahan hai"/"timing kya hai"=ask_shop_info, ` +
+    `"bandh karo"=stop. Message: "${text.replace(/"/g, "'")}"` + historyBlock(ctx.history)
+  );
+}
+
+export function deliveryPrompt(text: string, history?: string[]): string {
+  return (
+    `Extract delivery details from this Pakistani customer's WhatsApp message. ` +
+    `Return name (person's name), address (house/street), area (locality/mohalla), city, phone if present, else null. ` +
+    `Message: "${text.replace(/"/g, "'")}"` + historyBlock(history)
+  );
+}
+
+export const TRANSCRIBE_PROMPT =
+  `Transcribe this WhatsApp voice note from a Pakistani customer. It is most likely Urdu, ` +
+  `Punjabi, or mixed Urdu-English. Write the transcription in Roman Urdu (Latin letters), ` +
+  `keeping numbers as digits (e.g. "do sau" stays "200" if they mean a price, else write words as spoken). ` +
+  `Output ONLY the transcription text, nothing else. If the audio is silent or unintelligible, output exactly: [unintelligible]`;
+
+export function describeImagePrompt(productName: string): string {
+  return (
+    `This is a product photo of "${productName}" sold by a Pakistani shop on WhatsApp. ` +
+    `Write a short, appealing product description in Roman Urdu (Latin letters), 2-3 sentences: ` +
+    `what it is, material/colour/style you can SEE, and who it suits. ` +
+    `Do NOT invent a price, brand, or size. Output only the description text.`
+  );
 }

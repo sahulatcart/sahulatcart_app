@@ -28,7 +28,9 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
     let llm: Record<string, unknown> | undefined;
     if ((req.query as { llm?: string })?.llm) {
       const cfg = loadConfig();
-      llm = { provider: cfg.LLM_PROVIDER, model: cfg.GEMINI_MODEL, keyPresent: !!cfg.GEMINI_API_KEY };
+      llm = cfg.LLM_PROVIDER === 'anthropic'
+        ? { provider: 'anthropic', model: cfg.ANTHROPIC_MODEL, keyPresent: !!cfg.ANTHROPIC_API_KEY, voiceKeyPresent: !!cfg.GEMINI_API_KEY }
+        : { provider: cfg.LLM_PROVIDER, model: cfg.GEMINI_MODEL, keyPresent: !!cfg.GEMINI_API_KEY };
       try {
         const c = await getLlmClient().classify('test kitna', { productNames: [] });
         llm.classify = 'ok';

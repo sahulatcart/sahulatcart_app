@@ -15,3 +15,19 @@ describe('chat memory in prompts (P8, FR-P8.5)', () => {
     expect(p.indexOf('costs exactly Rs 800')).toBeLessThan(p.indexOf('Customer: Rs 500 bolo'));
   });
 });
+
+describe('the persona keeps the model to what the shop said (invariant 6)', () => {
+  const p = (kind: 'counter' | 'hold' | 'accept') =>
+    replySpecToPrompt({ kind, productName: 'Dress Shirt', priceRupees: 2200 }, { businessName: 'Shop', language: 'roman_urdu', style: 'sakht' });
+
+  it('forbids praising the product and hinting at a further deal, on every composed reply', () => {
+    for (const kind of ['counter', 'hold', 'accept'] as const) {
+      expect(p(kind)).toContain("Say nothing about the product's quality, material or features unless the situation below states it");
+      expect(p(kind)).toContain('never promise or hint at a further discount');
+    }
+  });
+
+  it('an agreed price is not yet a placed order', () => {
+    expect(p('accept')).toContain('Do not say the order is confirmed or placed yet');
+  });
+});
