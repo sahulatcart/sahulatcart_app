@@ -2,6 +2,78 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-16 — Fix: "double XXL" read as two pieces; a second salaam mid-chat (not deployed)
+
+Two of the three things the live test turned up. Both are prompt wording in `llm/prompts.ts`, shared
+by both providers. Uncommitted; nothing is live.
+
+- **A size was read as a quantity.** Reproduced on `claude-haiku-5-5` with the test chat: "Mujhe
+  double XXL chahiye." and "double XL de do" came back `quantity: 2`; "XXL", "2XL", "3XL", "triple
+  XL" and "size 42" were already right. The classify prompt had quantity examples and nothing about
+  sizes. Added one rule with the misread phrase as an example. After: all seven size phrases give
+  `quantity: null`, and "2 shirts", "do piece de do", "3 XL size ke chahiye" still give 2, 2, 3.
+- **The salaam.** The first attempt to reproduce it failed (0 of 6), because the script put the
+  customer's question in the history. **Production's history never holds the message being
+  answered** (`recentHistory()` leaves it out), so for the first price answer it ends at the bot's
+  own greeting, and the model greets again: 7 of 8 with the history shaped as production sends it.
+  Fixed with one line in the persona, sent only when the reply is not the greeting and the chat has
+  history. After: 0 of 8 for a quote (standard and narm) and a counter; with no history at all the
+  first reply still opens with a salaam (8 of 8), which is right. **When reproducing a reply, build
+  the history the way `recentHistory()` does.**
+- Tests: `prompts.test.ts` +3 (red first, then green). In a clean copy of main: build and typecheck
+  clean, 49 files, 561 tests.
+- Seen and left alone: some counters still end "aap ki khatir theek hai" or "koshish zaroor
+  karunga", which leans toward the further-deal hint the persona forbids. And the third thing from
+  the test (the abusive transcript and "aur kami mumkin nahi" on a lowered price) waits on the owner
+  saying what was actually said.
+
+## 2026-12-16 — First real WhatsApp test on Claude: works, three things to look at
+
+The owner sent a "hi" and three voice notes (13:27–13:30 PKT). Read from the Railway log and,
+read-only, from `messages`, `webhook_events`, `message_usage` and `notifications`.
+
+- **It works.** Four inbound, four bot replies, every webhook 200, no warning or error line, no
+  handoff, no notification; the chat is `bot_active` / `negotiating`. Prices in the replies are the
+  engine's (Rs 2500 list, Rs 5000 for two, a counter at Rs 2300 / Rs 4600).
+- **The meter counts** (migration 0021's fix, never confirmed until now): the December row moved
+  to outbound 16, inbound 14, AI calls 11 at the time of the last reply.
+- **Speed.** Meta's delivery to the bot's reply: 13.4 s for "hi", 23–30 s for a voice note, of which
+  Gemini's transcription was 15.9 s and 11.6 s (`slow gemini call`). Stored message to reply was
+  7.5–10.6 s, against 7.4–18.7 s on 3 December with Gemini, so Claude is no slower and no dramatic
+  gain either. No `slow claude call` line, so each Claude call was under 5 s; where the rest of the
+  8–10 s goes was not measured.
+- **To look at:**
+  1. "Mujhe double XXL chahiye" (a size) was read as quantity 2, and the bot quoted two pieces.
+  2. The price answer opened with a second salaam in the middle of the chat.
+  3. The third voice note's transcript is an abusive phrase. Either that was said, or Gemini
+     misheard a bargaining line; the bot treated it as bargaining and countered. That reply also
+     says "aur kami mumkin nahi" while lowering the price from 2500 to 2300.
+- Dead end worth knowing: the `webhook_events` rows for delivery/read statuses stay `received`
+  forever with no `processed_at`. That is by design; the replay sweeper only takes
+  `item_type = 'message'` (`webhook.ts`), so they are not stuck work.
+
+## 2026-12-16 — Meta's data-handling answer cannot be edited between reviews
+
+Looked in the Meta app dashboard (app 1004648189091220, Live) through the owner's Chrome, to add
+Anthropic to the processors list. **There is nowhere to do it today, and nothing was changed.**
+
+- The answers exist only inside the approved App Review submission (1043450261877679):
+  Review → App Review → View request details → Data handling. That page is a read-only record with
+  no edit control, and it does not even print the processors list (the line under "List all data
+  processors" is blank; the controller, country and the other answers show).
+- App settings → Basic / Advanced have no data-handling section. `/data-use-checkup/` redirects to
+  the dashboard. Required actions: 0 open; "Submit Data Use Checkup" is **Completed, 28 November
+  2026**.
+- Meta's FAQ (docs → Responsible platform initiatives → Data handling questions): the questions are
+  asked "when you request advanced access" and "during their annual Data Use Checkup". Nothing
+  offers an edit in between.
+- A new App Review submission would reopen the questions, but it needs a new permission request
+  and puts an approved app back in review. Not done, and not worth it for this.
+
+So: **name Anthropic (and narrow Google to voice notes) at the next Data Use Checkup, due about
+November 2027, or in the next App Review submission, whichever comes first.** Until then the
+privacy policy's processor table is the public record, and it names Anthropic since 3 December.
+
 ## 2026-12-16 — Production switched to Claude for text (Gemini for voice notes)
 
 PR #64 merged (`2dd5bc8`), CI green. **Production runs `LLM_PROVIDER=anthropic` since 13:02 PKT.**
