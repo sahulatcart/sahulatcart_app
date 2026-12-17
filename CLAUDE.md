@@ -592,6 +592,14 @@ Rules that are easy to break:
 - Payment actions live in `payment-service.ts` as single conditional UPDATEs — the filter is the state
   check, so a double-click can't act twice (409 instead). Audit columns (`*_by_user_id`) reference
   `merchant_users.id`, which is `MerchantCtx.memberId` — **not** the Supabase auth user id.
+- **"Sync from Meta" is switched off in the portal, not removed** (since 2026-12-17): `META_SYNC` in
+  `admin/app/catalog/page.tsx` is `false`; `metaSync()` and `POST /admin/products/catalog-sync` stay.
+  Meta refuses the call for every shop today. A number on the WhatsApp Business app answers code 10
+  ("can not be performed on SMB business type"): the catalog built in the app is on no API, for
+  anyone. Every other number needs `catalog_management`, which the app does not hold (App Review,
+  then the Catalogs asset in the Embedded Signup configuration, which returns `catalog_ids`). Do not
+  delete the route as dead code, and do not turn the flag on before a real sync has been tried.
+  `products.external_ref` is written by that route and read by nothing.
 - **Products are never deleted** (P5, since 2026-10-13): `DELETE /api/v1/admin/products/:id`
   (`routes/catalog.ts`) sets `is_active=false` and `deleted_at` (migration 0016) because
   `order_items` reference the row. Product reads filter `deleted_at is null`; the bot filters on

@@ -2,6 +2,77 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-17 — "Sync from Meta" can work for no shop today: button switched off, code kept
+
+**What changed.** The owner, after the diagnosis below: "just remove the button right now but don't
+remove the code, maybe we get the permission afterwards". So `admin/app/catalog/page.tsx` has
+`const META_SYNC: boolean = false`; the button renders only when it is true, and the empty-state
+hint stops promising a sync. `metaSync()` and `POST /admin/products/catalog-sync` are untouched,
+with the route's faults listed below still in it. Switching it back on is that one constant, after
+Meta grants `catalog_management` and a real sync has been tried. A flag and not a deleted line,
+because a handler nobody calls is the next tidy-up's first target. Checked on a test copy with the
+mock: the page head shows "Import CSV" and "CSV template" only, and the page no longer says "Meta".
+Typecheck, lint and the build (24/24 pages) pass.
+
+The owner: "why is the meta sync button not working". The button reaches the backend and the
+backend answers 200. Meta is what comes back empty, and for today's shops it always will.
+
+- **What happened.** Pressed twice at 10:47 PKT. Both `POST /admin/products/catalog-sync` answered
+  200 in 1.4 s. Only one shop can get past the route's 400 (`NO_WABA`): the one with a connected
+  number, a WABA id and its own token, connected today and **on the WhatsApp Business app**.
+  `settings.metaCatalog` is still null for every shop, and the route writes it as soon as it has a
+  catalog id, so both presses ended at "no catalog id": a grey info toast with Meta's error text or
+  "No Meta catalog connected to this WhatsApp account."
+- **Cause 1: the number is on the WhatsApp Business app.** Meta's page on onboarding Business app
+  users, feature table: "Business tools (for example, catalog, orders, status)": "No change." in
+  the app, "Not supported." on Cloud API. The catalog the merchant sees in their app is not offered
+  to the API, so no code of ours can read it.
+- **Cause 2: the app does not hold the permission.** The Graph reference for
+  `GET /{waba}/product_catalogs` lists `catalog_management` under Requirements, next to the two
+  WhatsApp permissions. App Review (2026-11-28) granted only those two, and a client cannot grant
+  through Embedded Signup what the app has no advanced access for. So the button can work for **no**
+  shop connected through Embedded Signup, on the app or not. The pilot number's row has no
+  `waba_id`, so it gets the 400.
+- **Faults in the route, found on the way, not fixed:** Meta's refusal goes out as a 200 with the
+  text in an info toast, which reads as "nothing happened"; the products call ignores `error`, so
+  a refusal there would say "Synced 0 products"; the number row is picked with `.limit(1)` and no
+  order, so a shop with an old disconnected row beside a new one may get the wrong one (a second
+  connect keeps the old row); no test covers the route.
+- **Confirmed with Meta** (owner approved one read-only check with that shop's stored token; the
+  script lives in a session scratchpad, not the repo): the token is valid and holds
+  `whatsapp_business_management`, `whatsapp_business_messaging`, `public_profile`, and no
+  `catalog_management`. `GET /{waba}/product_catalogs` answers **code 10, "(#10) This operation can
+  not be performed on SMB business type"**. SMB is Meta's name for an account that came from the
+  WhatsApp Business app. That text is what the grey toast showed. `whatsapp_commerce_settings` on
+  the number is an empty list. So cause 1 is what answered here; cause 2 is still only from the
+  docs, since no shop off the Business app has its own token yet.
+- The check took three runs. The first two never reached Meta: the script had not been saved (it
+  was written by the command that was not allowed to run), then top-level `await` in a `.ts` file
+  outside any package: tsx compiles that as CommonJS and refuses it. Wrap the body in a function.
+- **Dead ends.** `railway logs` shows only the current container, and today's deploy restarted it
+  at 11:38, after the presses. An older deploy's log needs its id:
+  `railway logs <deployment-id> --service @app/backend`. And the request log carries the status
+  but never the body, so it cannot say what the toast said; the null `metaCatalog` did.
+- **The owner's first answer was "don't hide it, what can we do to fix it".** What the reading
+  turned up:
+  - The catalog a merchant builds **inside the WhatsApp Business app** is not offered to any API.
+    Other providers do not read it either: one (bitbybit) has the merchant clear the in-app catalog
+    and connect a Commerce Manager catalog in WhatsApp Manager → Account tools → Catalogue, and
+    pushes products into that. So "sync the app's catalog" has no Meta route at all.
+  - A **Commerce Manager catalog** can be shared in the signup popup: Meta's implementation page
+    shows `catalog_ids` in the result, "only included if customer selected catalogs", when the
+    Catalogs asset is ticked in the Facebook Login for Business configuration. It needs
+    `catalog_management` with advanced access (App Review). The same page warns that customers
+    "will likely abandon the flow at the catalog selection screen" if the asset is not needed.
+    The sync would then read `/{catalog_id}/products` by the stored id, not the WABA edge that
+    answered code 10. Whether that works for a number on the Business app is **untested**.
+  - `products.external_ref` is written by this route and read by nothing: a catalog cart
+    (`order` message) is not matched to products by it. The sync is an import and no more.
+  - Without Meta: CSV import exists; an import from screenshots of the app's catalog (the vision
+    call already used for product photos, the merchant confirming every name and price) or from a
+    pasted list would cover Business app shops. Nothing built. The owner then chose to switch the
+    button off for now (top of this entry).
+
 ## 2026-12-17 — The day's six changes go out as one PR (branch `feat/wizard-website-prefill-sc-orders`)
 
 The six entries below, plus the 2026-11-26 SEO plan, had piled up uncommitted on `main`, written by
