@@ -13,6 +13,12 @@ interface P { id: string; name: string; price: number; stock: number | null; is_
 
 const paisa = (rupees: string) => Math.round(Number(rupees) * 100); // exact: Rs 99.99 → 9999
 
+// "Sync from Meta" is switched off, not removed (the owner's decision, 2026-12-17). Meta refuses the
+// call for every shop today: a number on the WhatsApp Business app has no catalog on the API, and the
+// app does not hold `catalog_management` yet. metaSync() below and the backend route stay as they are.
+// Set this to true once Meta grants the permission and a real sync has been tried.
+const META_SYNC: boolean = false;
+
 export default function Catalog() {
   const toast = useToast();
   const router = useRouter();
@@ -85,7 +91,7 @@ export default function Catalog() {
           {/* The input stays in the tab order (sr-only, not display:none) so the button works from the keyboard. */}
           <label className="btn ghost sm m0"><FileUp aria-hidden /> Import CSV<input type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => e.target.files?.[0] && importCsv(e.target.files[0])} /></label>
           <a className="btn ghost sm" href={template} download="catalog-template.csv"><Download aria-hidden /> CSV template</a>
-          <button className="btn ghost sm" onClick={metaSync}><RefreshCw aria-hidden /> Sync from Meta</button>
+          {META_SYNC && <button className="btn ghost sm" onClick={metaSync}><RefreshCw aria-hidden /> Sync from Meta</button>}
         </>
       } />
 
@@ -101,7 +107,7 @@ export default function Catalog() {
 
       <div className="card">
         {products && products.length === 0 ? (
-          <EmptyState icon={Package} title="No products yet" hint="Add one above, import a CSV (Shopify exports work too), or sync from your Meta catalog." />
+          <EmptyState icon={Package} title="No products yet" hint={META_SYNC ? 'Add one above, import a CSV (Shopify exports work too), or sync from your Meta catalog.' : 'Add one above, or import a CSV (Shopify exports work too).'} />
         ) : (
           <div className="table-wrap">
             <table>
