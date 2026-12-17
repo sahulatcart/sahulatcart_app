@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Download, FileUp, Loader2, Package, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import AppShell, { EmptyState, PageHead } from '../../components/AppShell';
 import { api, apiError, apiJson } from '../../lib/api';
+import { numBox } from '../../lib/format';
 import { useToast } from '../../components/Toast';
 import Dialog, { ConfirmDialog } from '../../components/Dialog';
 
@@ -117,7 +118,7 @@ export default function Catalog() {
                         {p.name}
                       </Link>
                     </td>
-                    <td><input aria-label={`${p.name} price in rupees`} type="number" min="0" step="any" value={p.price / 100} onChange={(e) => edit(p.id, { price: paisa(e.target.value) })} className="mini num" /></td>
+                    <td><input aria-label={`${p.name} price in rupees`} type="number" min="0" step="any" value={numBox(p.price / 100)} onChange={(e) => edit(p.id, { price: paisa(e.target.value) })} className="mini num" /></td>
                     <td><input aria-label={`${p.name} stock`} type="number" min="0" placeholder="∞" value={p.stock ?? ''} onChange={(e) => edit(p.id, { stock: e.target.value === '' ? null : Number(e.target.value) })} className="xs num" /></td>
                     <td><label className="switch"><input type="checkbox" aria-label={`${p.name} negotiable`} checked={p.negotiable} onChange={(e) => edit(p.id, { negotiable: e.target.checked })} /><span className="track" /></label></td>
                     <td><input aria-label={`${p.name} maximum percent off`} type="number" min="0" max="100" value={p.max_discount_pct ?? ''} onChange={(e) => edit(p.id, { max_discount_pct: e.target.value === '' ? null : Number(e.target.value) })} className="xs num" disabled={!p.negotiable} /></td>

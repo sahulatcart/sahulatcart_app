@@ -55,7 +55,7 @@ function seed() {
   db.add('platform_admins', { id: 'PA-invited', auth_user_id: null, email: 'invited@sahulatcart.com', is_active: true });
   db.add('platform_admins', { id: 'PA-pending', auth_user_id: null, email: 'pending@sahulatcart.com', is_active: true });
   db.add('whatsapp_numbers', { merchant_id: 'M1', phone_number_id: 'PN1', phone_e164: '923001111111', status: 'connected', quality_rating: 'green', flag_reason: null });
-  db.add('orders', { merchant_id: 'M1', order_number: 'SK-1001', status: 'confirmed', total: 1000, created_at: new Date().toISOString() }); // the fake clock starts in September
+  db.add('orders', { merchant_id: 'M1', order_number: 'SC-1001', status: 'confirmed', total: 1000, created_at: new Date().toISOString() }); // the fake clock starts in September
   return db;
 }
 beforeEach(seed);

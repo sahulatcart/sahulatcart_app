@@ -92,7 +92,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **49 files, 581 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **51 files, 611 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -142,7 +142,9 @@ RLS stays on as defence in depth. Two rules follow for every new migration:
   meter counted nothing for six weeks, silently, because the caller only logs a warning (fixed in 0021).
 
 **Order numbers** come from `next_order_number()`, an atomic per-merchant counter (0006, live since
-2026-09-29). If it can't allocate a number, checkout stops rather than guessing one.
+2026-09-29). If it can't allocate a number, checkout stops rather than guessing one. The prefix is `SC-` since
+migration **0023** (2026-12-17); orders placed before it keep `SK-`, and the counter carries on
+(SK-1042, then SC-1043). The prefix lives only in that function and its twin in `fake-db.ts`.
 
 **Stock** (0008): a placed order (COD confirmed, or bank transfer awaiting payment) reserves its items
 with `reserve_stock()` — all or nothing, so a sold-out item cancels the checkout instead of overselling.
@@ -240,6 +242,15 @@ route files apply their own); the page is `admin/app/settings/whatsapp/`. Rules:
 - Steps A.2–A.5 run with the raw token (the `whatsapp_numbers` row doesn't exist yet); only sends
   after the upsert go through `credentials.ts`. The PIN is stored as a `whatsapp_secrets` row of
   kind `pin`.
+- **Meta's popup requires a website when it creates a business portfolio, and that screen is
+  Meta's** (since 2026-12-17). The connect card asks once for "website or Facebook / Instagram
+  page" (`PUT /api/v1/admin/whatsapp/website` → `merchants.settings.website`, tidied by
+  `normalizeWebsite()` in `lib/website.ts`), and `signupPrefill()` in
+  [whatsapp/signup-prefill.ts](backend/src/whatsapp/signup-prefill.ts) builds `extras.setup.business`
+  for `FB.login`. It is **all four or nothing**: name, email, link and country (`PK` from the
+  owner's phone) must all be known, else the popup opens with `setup: {}` as before. Never pre-fill
+  our own website for a merchant, and keep the link in `settings`, not a new column:
+  `GET /admin/settings` reads a fixed column list.
 - One number per merchant: a second connect sets the old row `disconnected` and deletes its secret;
   a number owned by another merchant is 409 `number_in_use` and the new token is discarded.
 - `whatsapp_connect_attempts.code_hash` makes the route idempotent per code.
@@ -427,6 +438,11 @@ in that are easy to break accidentally:
 - **Order-flow states skip intent classification** (`collecting_delivery`, `selecting_payment`,
   `awaiting_payment_proof`) to cut LLM calls, but each still routes through `handleEscape()` first so
   cancel and human-handoff always work — otherwise customers get trapped in "send your address" loops.
+- **A plain yes while haggling is decided in code** (since 2026-12-17): in `negotiating`, a
+  whole-message yes (`isPlainYes()`: "g", "ji", "jee", "ok", "theek hai", no negation word) is an
+  accept at the bot's last price, with no classifier call. Claude read "G" and "ji" as a greeting,
+  so the bot said salaam again and dropped the deal. Not after the add-on suggestion, where an "ok"
+  may be answering the order confirmation; the classify prompt covers ji / jee / g everywhere else.
 - **Order-status questions** (P8, since 2026-10-13): `STATUS_RE` (whole message) before the
   classifier and inside `handleEscape()`, plus the `ask_status` / `claim_paid` intents, answer
   from the buyer's latest *placed* order (`orderStatusReply()`, reply kind `order_status`,
@@ -536,6 +552,21 @@ Rules that are easy to break:
   refused, since the bot matches areas by whole words. The same file holds `PATCH /admin/profile`
   (name, owner, phone, address, category, hours — then a best-effort `syncBusinessProfile()`) and the
   logo upload.
+- **The setup wizard moves on by itself** (since 2026-12-17). `admin/app/onboarding/page.tsx` watches
+  the readiness it loads: when the open step turns from to-do to done, it opens the next step still
+  to do. That holds for the steps in `AUTO_NEXT` (profile, whatsapp, persona, testOrder). The three
+  list steps (catalog, delivery, payment) stay open and show a "Next: …" button, because the first
+  row finishes the step and the merchant may be adding a second. A panel only has to reload the
+  checks after its write (`onChange`); `WhatsAppConnect` takes the same `onChange` for a status
+  change. Saving a step that was already done never moves the page.
+- **The wizard re-reads the checks every 5 s** while anything is still to do and the tab is visible,
+  and at once when the tab comes back into view: the WhatsApp handshake and the test order finish on
+  the merchant's phone, so without it a step went green only after a refresh. Every read goes
+  through `readChecks()`, and three things in it are load-bearing. It keeps only the answer of the
+  read that **started last**, or a slow poll lands on top of a save's fresh answer and the step
+  flips back to "To do". It calls `api()`, not `apiJson()`, which would share the poll's in-flight
+  GET with the re-read after a save. And it sends `cache: 'no-store'`, because Chrome queues a GET
+  behind an identical one still in flight, so that re-read waited for the poll to finish.
 - **The bot offers only the payment methods the merchant enabled.** `paymentMethods()` in the
   orchestrator reads `codOn(settings)` (`lib/validation.ts`: on unless `codEnabled === false`,
   the one rule shared with readiness and the routes) and the default active bank account. A live
@@ -607,6 +638,10 @@ Rules that are easy to break:
   globals.css replace inline styles: reach for one before writing `style={{}}`, which is for values
   computed at runtime (a bar's width, a skeleton's size). **One green button per screen**: the
   page's primary action; adds, filters and links are `ghost` or `subtle`.
+- **A number box bound to a number takes `value={numBox(n)}`** (`admin/lib/format.ts`, since
+  2026-12-17), plus `placeholder="0"` only where zero is what an empty box means. Rendering the
+  number itself (`value={n ?? 0}`) puts a real "0" in the box: typing 200 after it reads "0200",
+  and React will not rewrite it because the text still parses to the same number.
 - **Portal UI** is plain CSS in [admin/app/globals.css](admin/app/globals.css): semantic tokens
   (`--ink`, `--muted`, `--brand`, `--success`…) mapped onto the brand tokens, so components never use
   raw hex. Shared pieces live in [components/AppShell.tsx](admin/components/AppShell.tsx): `PageHead`,

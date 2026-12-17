@@ -320,6 +320,17 @@ describe('getConnectionStatus', () => {
     await connect({ code: 'CODE-1' });
     expect((await getConnectionStatus(fake.db.client, 'M1')).isTestNumber).toBe(true);
   });
+
+  it('carries what Meta\'s popup is opened with, before a number exists and after (a reconnect opens the popup too)', async () => {
+    expect((await getConnectionStatus(fake.db.client, 'M1')).signupPrefill).toEqual({ website: null, business: null });
+    await fake.db.client.from('merchants').update({ email: 'ali@example.com', timezone: 'Asia/Karachi', settings: { website: 'https://instagram.com/alistore' } }).eq('id', 'M1');
+    const business = { name: 'Ali Store', email: 'ali@example.com', website: 'https://instagram.com/alistore', address: { country: 'PK' }, timezone: 'UTC+05:00' };
+    expect((await getConnectionStatus(fake.db.client, 'M1')).signupPrefill).toEqual({ website: 'https://instagram.com/alistore', business });
+    await connect({ code: 'CODE-1' });
+    const s = await getConnectionStatus(fake.db.client, 'M1');
+    expect(s.status).not.toBe('none');
+    expect(s.signupPrefill?.business).toEqual(business);
+  });
 });
 
 describe('M3: test message, disconnect, profile sync', () => {

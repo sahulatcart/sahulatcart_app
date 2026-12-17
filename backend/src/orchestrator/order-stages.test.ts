@@ -23,7 +23,7 @@ function seed(status: string, windowOpen = true) {
   db.add('customers', { id: 'cust-1', merchant_id: M, wa_id: '923001112222' });
   db.add('whatsapp_numbers', { id: 'num-1', merchant_id: M, phone_number_id: 'pn-1' });
   db.add('conversations', { id: 'conv-1', merchant_id: M, customer_id: 'cust-1', whatsapp_number_id: 'num-1', window_expires_at: new Date(Date.now() + (windowOpen ? 1 : -1) * 3_600_000).toISOString(), context: {} });
-  const o = db.add('orders', { merchant_id: M, customer_id: 'cust-1', conversation_id: 'conv-1', order_number: 'SK-1001', status, payment_method: 'cod', payment_status: 'cod_pending', slip_url: null, delivery_name: 'Ali', pending_buyer_notice: null });
+  const o = db.add('orders', { merchant_id: M, customer_id: 'cust-1', conversation_id: 'conv-1', order_number: 'SC-1001', status, payment_method: 'cod', payment_status: 'cod_pending', slip_url: null, delivery_name: 'Ali', pending_buyer_notice: null });
   orderId = o.id;
   db.add('order_status_history', { order_id: orderId, from_status: 'draft', to_status: 'confirmed', changed_by: 'bot' });
 }
@@ -74,7 +74,7 @@ describe('what the buyer hears at dispatch (FR-P4.2)', () => {
     await markDispatched(db.client, a, orderId, { courier: 'Leopards', etaText: 'Kal tak pohanch jaye ga' });
     expect(sent.texts).toHaveLength(1);
     expect(sent.texts[0]!.to).toBe('923001112222');
-    expect(sent.texts[0]!.body).toContain('SK-1001 bhej diya gaya hai');
+    expect(sent.texts[0]!.body).toContain('SC-1001 bhej diya gaya hai');
     expect(sent.texts[0]!.body).toContain('Courier: Leopards');
     expect(sent.texts[0]!.body).toContain('Kal tak');
     expect(order().pending_buyer_notice).toBeNull();

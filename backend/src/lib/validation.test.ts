@@ -49,3 +49,13 @@ describe('invalidSettingsField', () => {
     expect(invalidSettingsField({ botEnabled: 'no' })).toBe('botEnabled');
   });
 });
+
+describe('settings.website (the link Meta\'s signup popup is pre-filled with)', () => {
+  it('only a tidied link or null gets in through the settings route', () => {
+    expect(invalidSettingsField({ website: 'https://instagram.com/alistore' })).toBeNull();
+    expect(invalidSettingsField({ website: null })).toBeNull();
+    expect(invalidSettingsField({ website: 'instagram.com/alistore' })).toBe('website'); // not tidied: use PUT /whatsapp/website
+    expect(invalidSettingsField({ website: 'javascript:alert(1)' })).toBe('website');
+    expect(invalidSettingsField({ website: 42 })).toBe('website');
+  });
+});

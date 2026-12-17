@@ -59,7 +59,7 @@
       { who: 'out', text: 'Total Rs 4,700 (delivery Rs 200). COD ya bank transfer?' + T(5, 44), wait: 1700, type: true },
       { who: 'in', text: 'COD' + T(5, 45), wait: 1100 },
       { who: 'out', slip: true, wait: 2200, type: true },
-      { who: 'out', text: 'Order SK-1042 confirm ✅ Jald deliver karenge, shukriya!' + T(5, 45), wait: 3600, type: true },
+      { who: 'out', text: 'Order SC-1042 confirm ✅ Jald deliver karenge, shukriya!' + T(5, 45), wait: 3600, type: true },
     ];
     const typing = document.createElement('div');
     typing.className = 'typing';
@@ -80,7 +80,7 @@
           b.innerHTML = '<span class="mic">🎤</span><span class="wave">' + '<i></i>'.repeat(16) + '</span><span style="font-size:11px;color:#8696a0">0:04</span>';
         } else if (m.slip) {
           b.innerHTML =
-            '<div class="slip-head">🧾 Ali Garments — Order SK-1042</div>' +
+            '<div class="slip-head">🧾 Ali Garments — Order SC-1042</div>' +
             '<div class="row"><span>T-Shirt × 2</span><span>Rs 4,500</span></div>' +
             '<div class="row"><span>Delivery</span><span>Rs 200</span></div>' +
             '<div class="row total"><span>Total (COD)</span><span>Rs 4,700</span></div>';

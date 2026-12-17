@@ -8,6 +8,13 @@ export function phone(p: string | null | undefined): string {
   return `+${d}`;
 }
 
+/**
+ * The value for a number box: zero (or nothing) is an empty box, so the grey placeholder shows and
+ * typing replaces it. A real "0" in the box does not go away: typing 200 after it reads "0200",
+ * because React leaves a number box alone while its text still parses to the number in state.
+ */
+export const numBox = (n: number | null | undefined): number | '' => (n ? n : '');
+
 /** "4 min ago", "3 h ago", "2 days ago"; older than a week, the date. */
 export function ago(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return '—';

@@ -117,6 +117,10 @@ export function classifyPrompt(text: string, ctx: ClassifyContext): string {
     `and quantity stays null unless they also say how many pieces ` +
     `("double XXL chahiye"=add_to_order quantity null, "2 double XL de do"=add_to_order quantity 2). ` +
     `"ye wala do"=add_to_order, "theek hai"/"kr lo yr"/"chalo done"=accept, "nahi mehnga hai"=reject, "cash on delivery"=choose_cod, ` +
+    // Added 2026-12-17: "G" as the answer to "Rs 640 mein de deta hoon... pakka karein?" came back
+    // greet, and so did ji / jee (0 of 20 accept), so the bot said salaam again and dropped the deal.
+    `"ji", "jee", "g" (also "G bhai", "han ji", "jee haan") mean YES: as the answer to a price or to "pakka karein?" ` +
+    `they are accept, never greet or chitchat. ` +
     `"ye cotton hai?"/"size kya hai"/"kaunse colors hain"=ask_product_info, ` +
     `"photo dikhao"/"tasveer bhejo"=ask_photo, ` +
     `"return policy kya hai"/"delivery kitne din"/"dukaan kahan hai"/"timing kya hai"=ask_shop_info, ` +

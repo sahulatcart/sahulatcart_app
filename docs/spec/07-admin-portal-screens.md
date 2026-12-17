@@ -378,8 +378,8 @@ Progress rail                 Step content
 │ Avg discount given: 6.4%                             ● Bot: Active       │
 ├───────────────────────────────┬─────────────────────────────────────────┤
 │  Recent orders (last 10)      │  Alerts / Notifications                  │
-│  #SK-1042  Ali  Rs.3,200  ●   │  • Payment claim on #SK-1041 (verify)    │
-│  #SK-1041  Sara Rs.1,800  ●   │  • Bot needs help on chat w/ 03xx…       │
+│  #SC-1042  Ali  Rs.3,200  ●   │  • Payment claim on #SC-1041 (verify)    │
+│  #SC-1041  Sara Rs.1,800  ●   │  • Bot needs help on chat w/ 03xx…       │
 │  …                            │  • Low stock: "Kurta M" (2 left)         │
 └───────────────────────────────┴─────────────────────────────────────────┘
 ```
@@ -573,8 +573,8 @@ Conflicts (12):
 ```
 [Search #/name/phone]  Status ▾  Payment ▾  Date range ▾  Method(COD/Bank) ▾   [Export]
 Order     Customer   Total     Status              Payment        Placed        ⋯
-#SK-1042  Ali        Rs.3,200  ● confirmed         claimed        2:14 PM       ⋯
-#SK-1041  Sara       Rs.1,800  ● awaiting_payment  cod_pending    1:02 PM       ⋯
+#SC-1042  Ali        Rs.3,200  ● confirmed         claimed        2:14 PM       ⋯
+#SC-1041  Sara       Rs.1,800  ● awaiting_payment  cod_pending    1:02 PM       ⋯
 ```
 - **Data:** `orders` (`order_number`, `customer_id`→name, `total`, `status`, `payment_status`,
   `payment_method`, `placed_at`/`created_at`). Search over order_number, `delivery_name`,
@@ -596,7 +596,7 @@ Order     Customer   Total     Status              Payment        Placed        
   (owner/manager).
 - **Layout:**
 ```
-┌ Header: #SK-1042  ● confirmed   payment: claimed        [Confirm][Preparing][Dispatched][Delivered]  [Cancel ⋯] │
+┌ Header: #SC-1042  ● confirmed   payment: claimed        [Confirm][Preparing][Dispatched][Delivered]  [Cancel ⋯] │
 ├───────────────────────────────┬───────────────────────────────────────────────┐
 │ Items                         │  Customer & Delivery                          │
 │  Kurta (M)  x2  Rs.1,500  -150│   Ali  03xx-xxxxxxx                            │
@@ -1005,7 +1005,7 @@ Bilal    bilal@…           staff     invited    —             [Resend invite
   mark-all-read).
 ```
 Notifications                        [ Unread only ☐ ]  [ Mark all read ]
-● new_order      "Order #SK-1042 placed"        2m   → /orders/…
+● new_order      "Order #SC-1042 placed"        2m   → /orders/…
 ● payment_claim  "Ali sent payment proof"       5m   → /orders/…
   bot_needs_help "Bot stuck on chat w/ Sara"    1h   → /inbox/…
   low_stock      "Kurta (M) 2 left"             3h   → /catalog/…

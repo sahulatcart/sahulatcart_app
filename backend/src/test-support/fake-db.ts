@@ -127,7 +127,7 @@ export class FakeDb {
       this.add('merchant_users', { merchant_id: m.id, auth_user_id: p_auth_user, email: p_email, name: p_owner, role: 'owner', is_active: true });
       return [{ merchant_id: m.id, role: 'owner' }];
     },
-    next_order_number: ({ p_merchant }) => `SK-${(this.counters[p_merchant] = (this.counters[p_merchant] ?? 1000) + 1)}`,
+    next_order_number: ({ p_merchant }) => `SC-${(this.counters[p_merchant] = (this.counters[p_merchant] ?? 1000) + 1)}`,
     reserve_stock: ({ p_order }) => {
       const order = this.rows('orders').find((o) => o.id === p_order)!;
       if (order.stock_reserved) return true;

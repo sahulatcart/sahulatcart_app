@@ -34,8 +34,8 @@ beforeAll(async () => {
   fake.add('merchant_users', { id: 'mu-s', merchant_id: 'MA', auth_user_id: 'u-staff', role: 'staff', is_active: true, email: 'staff@a.pk' });
   fake.add('merchant_users', { id: 'mu-b', merchant_id: 'MB', auth_user_id: 'u-ownerb', role: 'owner', is_active: true, email: 'owner@b.pk' });
   fake.add('customers', { id: 'cust-a', merchant_id: 'MA', wa_id: '923001112222' });
-  orderA = fake.add('orders', { merchant_id: 'MA', customer_id: 'cust-a', order_number: 'SK-1001', status: 'awaiting_payment', payment_method: 'bank_transfer', payment_status: 'claimed', total: 1000, created_at: new Date().toISOString() }).id;
-  fake.add('orders', { merchant_id: 'MB', order_number: 'SK-2001', status: 'confirmed', payment_method: 'cod', payment_status: 'cod_pending', total: 2000, created_at: new Date().toISOString() });
+  orderA = fake.add('orders', { merchant_id: 'MA', customer_id: 'cust-a', order_number: 'SC-1001', status: 'awaiting_payment', payment_method: 'bank_transfer', payment_status: 'claimed', total: 1000, created_at: new Date().toISOString() }).id;
+  fake.add('orders', { merchant_id: 'MB', order_number: 'SC-2001', status: 'confirmed', payment_method: 'cod', payment_status: 'cod_pending', total: 2000, created_at: new Date().toISOString() });
   productA = fake.add('products', { merchant_id: 'MA', name: 'Kurta', price: 150000, is_active: true, deleted_at: null, images: [] }).id;
   fake.add('products', { merchant_id: 'MB', name: 'Shawl', price: 90000, is_active: true, deleted_at: null, images: [] });
   convoA = fake.add('conversations', { merchant_id: 'MA', customer_id: 'cust-a', status: 'bot_active', current_state: 'greeting', unread_count: 0, context: {} }).id;
@@ -89,7 +89,7 @@ describe('cross-tenant: merchant B never sees A', () => {
   });
   it("B's lists hold only B's rows", async () => {
     const orders = (await app.inject({ method: 'GET', url: '/api/v1/admin/orders', headers: B })).json().orders;
-    expect(orders.map((o: { order_number: string }) => o.order_number)).toEqual(['SK-2001']);
+    expect(orders.map((o: { order_number: string }) => o.order_number)).toEqual(['SC-2001']);
     const products = (await app.inject({ method: 'GET', url: '/api/v1/admin/products', headers: B })).json().products;
     expect(products.map((p: { name: string }) => p.name)).toEqual(['Shawl']);
     const convos = (await app.inject({ method: 'GET', url: '/api/v1/admin/conversations', headers: B })).json().conversations;
@@ -175,11 +175,11 @@ describe('dashboard queue (UI pass 2)', () => {
     fake.add('conversations', { id: 'cq-read', merchant_id: 'MA', customer_id: 'cq-1', status: 'human_takeover', unread_count: 0, last_message_at: '2026-10-15T06:00:00Z' });
     fake.add('conversations', { id: 'cq-bot', merchant_id: 'MA', customer_id: 'cq-1', status: 'bot_active', unread_count: 3, last_message_at: '2026-10-15T07:00:00Z' });
     fake.add('conversations', { id: 'cq-other', merchant_id: 'MB', customer_id: 'cq-1', status: 'human_takeover', unread_count: 1, last_message_at: '2026-10-15T04:00:00Z' });
-    fake.add('orders', { id: 'oq-claimed', merchant_id: 'MA', order_number: 'SK-1', status: 'awaiting_payment', payment_status: 'claimed', total: 1000, delivery_name: 'A', created_at: '2026-10-15T03:00:00Z' });
-    fake.add('orders', { id: 'oq-new', merchant_id: 'MA', order_number: 'SK-2', status: 'confirmed', payment_status: 'cod_pending', total: 2000, delivery_name: 'B', created_at: '2026-10-15T02:00:00Z' });
-    fake.add('orders', { id: 'oq-prep', merchant_id: 'MA', order_number: 'SK-3', status: 'preparing', payment_status: 'cod_pending', total: 3000, delivery_name: 'C', created_at: '2026-10-15T01:00:00Z' });
-    fake.add('orders', { id: 'oq-done', merchant_id: 'MA', order_number: 'SK-4', status: 'delivered', payment_status: 'cod_collected', total: 4000, delivery_name: 'D', created_at: '2026-10-15T00:00:00Z' });
-    fake.add('orders', { id: 'oq-other', merchant_id: 'MB', order_number: 'SK-9', status: 'confirmed', payment_status: 'claimed', total: 9000, delivery_name: 'Z', created_at: '2026-10-15T00:00:00Z' });
+    fake.add('orders', { id: 'oq-claimed', merchant_id: 'MA', order_number: 'SC-1', status: 'awaiting_payment', payment_status: 'claimed', total: 1000, delivery_name: 'A', created_at: '2026-10-15T03:00:00Z' });
+    fake.add('orders', { id: 'oq-new', merchant_id: 'MA', order_number: 'SC-2', status: 'confirmed', payment_status: 'cod_pending', total: 2000, delivery_name: 'B', created_at: '2026-10-15T02:00:00Z' });
+    fake.add('orders', { id: 'oq-prep', merchant_id: 'MA', order_number: 'SC-3', status: 'preparing', payment_status: 'cod_pending', total: 3000, delivery_name: 'C', created_at: '2026-10-15T01:00:00Z' });
+    fake.add('orders', { id: 'oq-done', merchant_id: 'MA', order_number: 'SC-4', status: 'delivered', payment_status: 'cod_collected', total: 4000, delivery_name: 'D', created_at: '2026-10-15T00:00:00Z' });
+    fake.add('orders', { id: 'oq-other', merchant_id: 'MB', order_number: 'SC-9', status: 'confirmed', payment_status: 'claimed', total: 9000, delivery_name: 'Z', created_at: '2026-10-15T00:00:00Z' });
   });
   it('lists what needs the owner, oldest first, and only their own shop', async () => {
     const r = await app.inject({ method: 'GET', url: '/api/v1/admin/dashboard', headers: A });

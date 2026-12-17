@@ -14,6 +14,11 @@ import { useToast } from './Toast';
  * The popup is opened with `featureType: 'whatsapp_business_app_onboarding'`, so a number that is
  * already on the WhatsApp Business app can be connected and keeps working in the app (Meta calls
  * this coexistence). Without it Meta refuses every number that is already on WhatsApp.
+ *
+ * Meta's popup demands a website when it creates a business portfolio, and that screen is Meta's:
+ * it cannot be made optional. So this page asks once for "website or Facebook / Instagram page",
+ * saves it, and opens the popup with the business screen already filled in (`signupPrefill`,
+ * built by the backend; null when anything Meta requires is missing, and then nothing is injected).
  */
 
 interface Config { metaAppId: string | null; embeddedSignupConfigId: string | null; graphVersion: string }
@@ -24,8 +29,10 @@ interface Status {
   flagReason?: string | null; message?: string | null; lastTestAt?: string | null;
   awaitingHandshake?: boolean; pinRequired?: boolean; isTestNumber?: boolean; merchantPhone?: string | null;
   onBusinessApp?: boolean; merchantPhoneIsShopNumber?: boolean;
+  signupPrefill?: SignupPrefill;
   templates?: { name: string; status: string; rejectionReason: string | null }[];
 }
+interface SignupPrefill { website: string | null; business: Record<string, unknown> | null }
 interface NumberChoice { id: string; displayPhone: string; verifiedName: string | null }
 
 declare global {
@@ -50,18 +57,23 @@ function loadFbSdk(appId: string, version: string): Promise<void> {
   });
 }
 
-/** The connect flow. `embedded` drops the page chrome so the onboarding wizard can show it as step 2 (P2). */
-export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
+/**
+ * The connect flow. `embedded` drops the page chrome so the onboarding wizard can show it as step 2
+ * (P2); `onChange` tells the wizard that the connection's status has moved, so its checklist follows.
+ */
+export function WhatsAppConnect({ embedded = false, onChange }: { embedded?: boolean; onChange?: () => Promise<void> }) {
   const toast = useToast();
   const [cfg, setCfg] = useState<Config | null>(null);
   const [st, setSt] = useState<Status | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [choices, setChoices] = useState<NumberChoice[] | null>(null);
   const [pin, setPin] = useState('');
+  // The website / social page field. `null` until the status has loaded once: polling must not overwrite what is being typed.
+  const [site, setSite] = useState<string | null>(null);
   const hints = useRef<{ wabaId?: string; phoneNumberId?: string; businessApp?: boolean }>({});
   const lastCode = useRef<string | null>(null);
 
-  const load = useCallback(() => apiJson<Status>('/api/v1/admin/whatsapp').then(setSt).catch(() => {}), []);
+  const load = useCallback(() => apiJson<Status>('/api/v1/admin/whatsapp').then((s) => { setSt(s); setSite((cur) => cur ?? s.signupPrefill?.website ?? ''); }).catch(() => {}), []);
   useEffect(() => {
     apiJson<Config>('/api/v1/config').then(setCfg).catch(() => setCfg({ metaAppId: null, embeddedSignupConfigId: null, graphVersion: 'v21.0' }));
     load();
@@ -73,6 +85,14 @@ export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
     const t = setInterval(load, 3000);
     return () => clearInterval(t);
   }, [st?.status, load]);
+
+  // Never on the first read: the wizard has just loaded the same answer itself.
+  const lastStatus = useRef<string | null>(null);
+  useEffect(() => {
+    if (!st) return;
+    if (lastStatus.current !== null && lastStatus.current !== st.status) onChange?.().catch(() => {});
+    lastStatus.current = st.status;
+  }, [st, onChange]);
 
   // Meta's popup posts the chosen ids to the opener; keep them as hints only.
   useEffect(() => {
@@ -108,7 +128,22 @@ export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
     if (!cfg?.metaAppId || !cfg.embeddedSignupConfigId) { toast('Meta app is not configured yet (META_APP_ID / META_EMBEDDED_SIGNUP_CONFIG_ID)', 'error'); return; }
     setBusy('Opening Meta…');
     hints.current = {};
-    await loadFbSdk(cfg.metaAppId, cfg.graphVersion);
+    // A link typed or changed here is saved first, in parallel with loading Meta's script, so the
+    // popup opens as soon after the click as it did before. A link that is not a link stops here.
+    let business = st?.signupPrefill?.business ?? null;
+    const typed = (site ?? '').trim();
+    const changed = typed !== (st?.signupPrefill?.website ?? '');
+    const [saved] = await Promise.all([
+      changed ? api('/api/v1/admin/whatsapp/website', { method: 'PUT', body: JSON.stringify({ website: typed }) }) : null,
+      loadFbSdk(cfg.metaAppId, cfg.graphVersion),
+    ]);
+    if (saved) {
+      if (!saved.ok) { toast(await apiError(saved), 'error'); setBusy(null); return; }
+      const { signupPrefill } = (await saved.json()) as { signupPrefill: SignupPrefill };
+      business = signupPrefill.business;
+      setSt((s) => (s ? { ...s, signupPrefill } : s));
+      setSite(signupPrefill.website ?? '');
+    }
     window.FB!.login(
       (res) => {
         const code = res.authResponse?.code;
@@ -116,7 +151,7 @@ export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
         lastCode.current = code;
         void postConnect(code);
       },
-      { config_id: cfg.embeddedSignupConfigId, response_type: 'code', override_default_response_type: true, extras: { setup: {}, featureType: 'whatsapp_business_app_onboarding', sessionInfoVersion: '3' } }
+      { config_id: cfg.embeddedSignupConfigId, response_type: 'code', override_default_response_type: true, extras: { setup: business ? { business } : {}, featureType: 'whatsapp_business_app_onboarding', sessionInfoVersion: '3' } }
     );
   }
 
@@ -189,6 +224,11 @@ export function WhatsAppConnect({ embedded = false }: { embedded?: boolean }) {
             <li>The display name must be your real shop name; Meta rejects made-up or generic names.</li>
           </ul>
           {st.status === 'disconnected' && <div className="callout" style={{ marginTop: 12 }}><div className="ico"><AlertTriangle aria-hidden /></div><div>This number was disconnected. The bot is off until you reconnect.</div></div>}
+          <div className="field mt-2">
+            <label htmlFor="wa-site">Website or Facebook / Instagram page <span className="hint">(optional)</span></label>
+            <input id="wa-site" type="url" inputMode="url" autoComplete="url" className="w-full" value={site ?? ''} onChange={(e) => setSite(e.target.value)} placeholder="https://instagram.com/yourshop" maxLength={200} disabled={!!busy} />
+            <div className="help">Meta asks for a website if it has to set up a business account for you. Give it here and we fill it in for you. No website? Paste the link to your shop&rsquo;s Facebook or Instagram page.</div>
+          </div>
           <div className="card-foot" style={{ marginTop: 14 }}>
             <button className="btn" onClick={connect} disabled={!!busy}><MessageCircle aria-hidden /> {busy ?? 'Connect WhatsApp'}</button>
           </div>

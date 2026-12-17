@@ -144,7 +144,7 @@ RLS: deny all to portal/anon; **service-role only + FORCE RLS**. Dereference: `a
 | merchant_id FK | | |
 | customer_id FK | | |
 | conversation_id FK null | | origin chat |
-| order_number | text null | assigned at `confirmed`; unique per merchant (`SK-1042`) |
+| order_number | text null | assigned at `confirmed`; unique per merchant (`SC-1042`) |
 | status | enum `order_status` | see enum + transition table (doc 10 CD-15) |
 | payment_method | enum `payment_method` | `unset`,`cod`,`bank_transfer` |
 | payment_status | enum `payment_status` | mirrors `payments.status` |

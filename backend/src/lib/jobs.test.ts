@@ -18,7 +18,7 @@ let db: FakeDb;
 function bankOrder(merchantId: string, placedHoursAgo: number, opts: { windowOpen?: boolean; claimed?: boolean; status?: string } = {}) {
   const cust = db.add('customers', { merchant_id: merchantId, wa_id: `92300${Math.floor(Math.random() * 1e7)}` });
   const conv = db.add('conversations', { merchant_id: merchantId, customer_id: cust.id, whatsapp_number_id: 'num-1', window_expires_at: new Date(Date.now() + (opts.windowOpen === false ? -1 : 1) * 3_600_000).toISOString(), current_state: 'awaiting_payment_proof', context: {} });
-  const o = db.add('orders', { merchant_id: merchantId, customer_id: cust.id, conversation_id: conv.id, order_number: `SK-${db.rows('orders').length + 1001}`, status: opts.status ?? 'awaiting_payment', payment_method: 'bank_transfer', payment_status: 'unpaid', placed_at: ago(placedHoursAgo), stock_reserved: true, slip_url: null, delivery_name: 'Ali' });
+  const o = db.add('orders', { merchant_id: merchantId, customer_id: cust.id, conversation_id: conv.id, order_number: `SC-${db.rows('orders').length + 1001}`, status: opts.status ?? 'awaiting_payment', payment_method: 'bank_transfer', payment_status: 'unpaid', placed_at: ago(placedHoursAgo), stock_reserved: true, slip_url: null, delivery_name: 'Ali' });
   conv.context = { pendingOrderId: o.id };
   db.add('order_items', { order_id: o.id, product_id: 'kurta', quantity: 1 });
   if (opts.claimed) db.add('payment_claims', { order_id: o.id, merchant_id: merchantId, status: 'pending' });
