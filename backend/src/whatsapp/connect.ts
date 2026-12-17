@@ -11,6 +11,7 @@ import {
   REG_LIMIT, REG_PIN_MISMATCH, REG_REVERIFY_NEEDED, SEND_BAD_RECIPIENT, SEND_PAYMENT_METHOD_MISSING, SEND_WINDOW_CLOSED,
   type PhoneNumber,
 } from './meta-graph';
+import { PREFILL_COLUMNS, signupPrefill, type SignupPrefill } from './signup-prefill';
 import { ensureTemplates, listTemplates } from './templates';
 import type { NormalizedMessage } from './types';
 import { formatHours } from '../lib/hours';
@@ -62,6 +63,8 @@ export interface ConnectionStatus {
   onBusinessApp?: boolean;
   /** The profile phone IS the shop number, so the handshake (and the test order) need another phone. */
   merchantPhoneIsShopNumber?: boolean;
+  /** What the portal opens Meta's popup with, and the saved website / social page (signup-prefill.ts). */
+  signupPrefill?: SignupPrefill;
   templates: { name: string; status: string; rejectionReason: string | null }[];
 }
 
@@ -81,10 +84,10 @@ export async function getConnectionStatus(db: SupabaseClient, merchantId: string
   const cfg = loadConfig();
   const [{ data: num }, { data: merchant }, { data: attempt }] = await Promise.all([
     db.from('whatsapp_numbers').select('*').eq('merchant_id', merchantId).neq('status', 'disconnected').order('created_at', { ascending: false }).limit(1).maybeSingle(),
-    db.from('merchants').select('phone').eq('id', merchantId).maybeSingle(),
+    db.from('merchants').select(PREFILL_COLUMNS).eq('id', merchantId).maybeSingle(), // includes phone
     db.from('whatsapp_connect_attempts').select('error_code, status').eq('merchant_id', merchantId).order('created_at', { ascending: false }).limit(1).maybeSingle(),
   ]);
-  if (!num) return { status: 'none', templates: [], merchantPhone: merchant?.phone ?? null };
+  if (!num) return { status: 'none', templates: [], merchantPhone: merchant?.phone ?? null, signupPrefill: signupPrefill(merchant) };
   const templates = (await listTemplates(db, merchantId)).map((t) => ({ name: t.name, status: t.status, rejectionReason: t.rejection_reason }));
   const status = (['connecting', 'connected', 'needs_attention', 'disconnected'] as const).find((s) => s === num.status) ?? 'needs_attention';
   return {
@@ -104,6 +107,7 @@ export async function getConnectionStatus(db: SupabaseClient, merchantId: string
     merchantPhone: merchant?.phone ?? null,
     onBusinessApp: num.on_business_app === true,
     merchantPhoneIsShopNumber: samePhone(merchant?.phone, num.phone_e164),
+    signupPrefill: signupPrefill(merchant),
     templates,
   };
 }

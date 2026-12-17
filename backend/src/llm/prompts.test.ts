@@ -42,6 +42,16 @@ describe('a size is not a quantity', () => {
   });
 });
 
+// Live chat, 2026-12-17: "G" after "Rs 640 mein de deta hoon... pakka karein?" came back as a greeting.
+describe('ji / jee / g is a yes', () => {
+  it('the classify prompt says so, and that it is never a greeting', () => {
+    const p = classifyPrompt('G', { productNames: ['T-Shirt'] });
+    expect(p).toContain('"ji", "jee", "g"');
+    expect(p).toContain('mean YES');
+    expect(p).toContain('never greet or chitchat');
+  });
+});
+
 describe('the bot greets once', () => {
   const ctx = (history?: string[]) => ({ businessName: 'Shop', language: 'roman_urdu' as const, history });
   const NO_GREETING = 'do not greet or say salaam again';

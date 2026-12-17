@@ -2,10 +2,334 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-17 — The day's six changes go out as one PR (branch `feat/wizard-website-prefill-sc-orders`)
+
+The six entries below, plus the 2026-11-26 SEO plan, had piled up uncommitted on `main`, written by
+several sessions in the same checkout. They are committed together because they share files
+(`onboarding/page.tsx` carries the wizard fixes and `numBox`, `WhatsAppConnect.tsx` the website field
+and the wizard's `onChange`, the flow test both the SC- numbers and the plain-yes tests), so splitting
+them by hunk was more risk than it saved.
+
+- **Checked on the combined tree**, not piece by piece: both typechecks, `next lint`, backend suite
+  51 files / 611 tests, and `next build` for the admin.
+- **Left out of the repo on purpose:** `docs/fyp/` (the university report, 155 MB with its PDFs and
+  .docx builds), `graphify-out/` (generated), `admin/.impeccable/` (design-critique notes),
+  `Meta-Tech-Provider-Roadmap.pdf` and `docs/launch/REVIEW-UZAIR-2026-10-13.pdf`. Nothing in the
+  repo links to them. They stay untracked in the owner's checkout.
+- **Deploy order is not a concern:** migration 0023 is already live, and nothing else needs one
+  (the website link lives in `merchants.settings`).
+
+## 2026-12-17 — Fix: "G" (ji) to the bot's last price got a second salaam, not the deal (not deployed)
+
+The owner's report, from a live chat with Lucky Retail: the bot said "Rs 640 mein de deta hoon...
+Bolen, pakka karein?", the buyer answered "G", and the bot replied with the shop greeting and the
+opening hours.
+
+- **Cause.** In the shopping states the classifier alone decides what a short reply means, and its
+  prompt gave "theek hai" / "kr lo yr" / "chalo done" as examples of a yes, but not ji. Reproduced on
+  `claude-haiku-5-5` with the history shaped as production sends it: "G", "g", "ji", "Jee" and
+  "G bhai" came back `chitchat` or `greet` 20 times out of 20, while "han", "ok", "theek hai", "hn",
+  "done", "pakka" and "Pack kr dain" were `accept` every time. A `greet` goes to the greeting branch,
+  which sends the merchant's greeting and puts the chat back to `browsing`, so the agreed price was
+  dropped as well.
+- **Not only while haggling.** With the old prompt "G" was also `greet` after a plain quote, after a
+  product answer and after the add-on suggestion, and "ji" was `chitchat` after a quote. "ok" and
+  "acha" were `accept` in all three.
+- **Fix, two parts.**
+  1. `classifyPrompt()` now says ji / jee / g mean yes and are never a greeting. After: 24 of 24
+     `accept` in the live chat's history. "salam", "hi", "Assalam o alaikum" and "salam bhai" are
+     still `greet`, "nahi yar" still `reject`, "500 kr do" still `make_offer`. In every context
+     tried, ji and G now read the same as "ok" did before.
+  2. While the chat is in `negotiating`, a whole-message yes (`isPlainYes()`: `YES_RE` and no
+     negation word) is an accept decided in code, with no classifier call. The bot's last line in
+     that state always names a price, so there is nothing for a model to interpret, and one paid AI
+     call is saved. `YES_RE` gained "jee" and a trailing "haan" / "han" ("jee haan", "ji haan"). It
+     is the pattern the COD-only confirm uses, so those spellings now confirm there too.
+- **Left to the classifier on purpose:** a bare yes after the add-on suggestion. The suggestion goes
+  out right behind the order confirmation, so an "ok" there may be answering the confirmation.
+- **A side effect to know.** With no price on the table (a first message, or straight after the
+  greeting) a bare "ji" is now `accept` where it was `chitchat`. With no product in play that gets
+  "Zara batayein kaunsa product chahiye?", where it got a line of small talk before.
+- Tests: `orchestrator.flow.test.ts` +12 (nine spellings; the live chat line for line, Rs 672 →
+  Rs 640 → "G" → "Rs 640 final" and the address ask; a qualified yes, and a "G" outside haggling,
+  still go to the classifier), `prompts.test.ts` +1. Red first: the nine spellings failed with the
+  greeting text, the live symptom exactly. 51 files, 611 tests; typecheck clean.
+
+Not deployed, and not retried from WhatsApp.
+
+The hassle:
+- **The scripts that asked the live model were in the session scratchpad and are gone.** To write
+  one again: build `new AnthropicClient({ transcribeAudio: async () => null })` directly, because
+  the local `.env` says `LLM_PROVIDER=gemini` and `getLlmClient()` would have spent the 20-a-day
+  free tier. Run it with `tsx --env-file=../.env` from `backend/`, and put the loop in an async
+  function (tsx compiles a script outside the repo as CommonJS and refuses top-level `await`). For
+  a before/after without touching the working tree, call the exported `callClaude()` with
+  `classifyPrompt(...).replace(<the new sentence>, '')` and a copy of the schema.
+- **`gemini.test.ts` "abandons an attempt that does not answer" failed once** in a full run (one
+  attempt where it expects two inside a 400 ms deadline), while the model script and another
+  session's dev server were running. It passed alone three times and in the next full run. A timing
+  test on a busy machine, not this change.
+- **Two sessions in one checkout again.** Another session was changing the order prefix in
+  `orchestrator.ts` and the flow test while this was written. Both sets of edits sit uncommitted in
+  the working tree; whoever commits first should stage by hunk.
+
+## 2026-12-17 — Meta's popup asks every shop for a website: fill it in for them (not deployed)
+
+**The owner's question**: when a merchant connects WhatsApp, Meta's popup asks for the shop's
+website, and many shops have none. Can it be optional?
+
+**No.** That screen is Meta's ("business asset creation"), and Meta's pre-fill doc marks the
+website "Required if creating a new business portfolio", with name, email and country. It is only
+asked of a merchant who creates a *new* portfolio in the popup; one who picks an existing portfolio
+is not asked. What Meta does allow is opening the popup with that screen already filled
+(`extras.setup.business`). Until today we sent `setup: {}`.
+
+**Built.**
+- The connect card has one optional field, "Website or Facebook / Instagram page". It is saved by
+  `PUT /api/v1/admin/whatsapp/website` (managers) into `merchants.settings.website`, tidied by
+  `normalizeWebsite()` in `lib/website.ts`: `https://` is added when missing; only an http(s) link
+  to a real host name passes. "@myshop" is refused with a message that says what to paste, because
+  it could be Instagram, TikTok or X.
+- `GET /api/v1/admin/whatsapp` carries `signupPrefill` (`whatsapp/signup-prefill.ts`): the shop's
+  name (cut at Meta's 75 characters), email, the link, country `PK` when the owner's phone is a
+  Pakistani mobile, and the time zone as `UTC+05:00`. The page passes it to `FB.login`.
+- A changed link is saved in parallel with loading Meta's script, so the popup opens as soon after
+  the click as before; a bad link stops before the popup.
+
+**Decisions, and what was not done.**
+- **All four or nothing.** `business` is injected only when name, email, link and country are all
+  known. Meta documents those four as required and says nothing about a half-filled object, and the
+  shops with no link are exactly the ones this is for: for them the popup opens with `setup: {}`,
+  as it always has, which is known to work.
+- **Not a new column.** `merchants.website` was the first idea. `GET /admin/settings` selects a
+  fixed column list, so a column read there and deployed before its migration breaks the settings
+  and onboarding pages for every shop. `settings` needs no migration, and `invalidSettingsField`
+  lets only an already-tidied link (or null) in through the settings route. (Another session took
+  migration number 0023 the same morning; a second 0023 would have collided.)
+- **Never our own website.** Pre-filling sahulatcart.com for every merchant would tell Meta
+  something untrue about their business.
+- **Not verified against Meta:** that the field accepts a Facebook or Instagram page link (Meta's
+  doc says "website URL"; the help text tells the merchant to paste one), and what the pre-filled
+  screen looks like. The first connect by someone with no business portfolio will show both.
+- A public page per shop on sahulatcart.com, so no shop ever needs a link, was offered and not built.
+
+**Checked.** Both typechecks, admin lint, backend suite 51 files / 611 tests (the count includes
+another session's work from the same morning). In a browser against
+a mock backend with `window.FB` stubbed: empty field → `setup: {}` and no save; "@alistore" → the
+400 message as a toast, popup not opened; "instagram.com/alistore" → saved, and the popup opened
+with name, email, link, `PK` and `UTC+05:00`.
+
+**The hassle: `next build` hung twice on Google Fonts, then could not be run in the repo at all.**
+- Both runs stopped after "Creating an optimized production build" with 46 lines of `request to
+  https://fonts.gstatic.com/…woff2 failed, reason: socket hang up` / `ECONNRESET`, then
+  "Retrying 1/3..." and nothing more; the first sat for ten minutes. A single `curl` of the same
+  font file answered 200 in under two seconds every time. Kaisei Decol is a Japanese face in about
+  120 unicode-range files, the build asks for all of them at once, and this network was cutting
+  the burst; the retried requests then wait with no time limit. Nothing to do with the change.
+- While the second run was stuck, another session started the admin dev server. A build in the
+  repo would then have overwritten its `admin/.next` (the rule in CLAUDE.md), so the build ran from
+  a copy: `rsync` of `admin/` (no `.next`) into a scratch folder with the root `package.json`,
+  `tsconfig.base.json` and a symlink to the repo's `node_modules`.
+- Fonts came from a local file through Next's own test hook: `NEXT_FONT_GOOGLE_MOCKED_RESPONSES`
+  pointing at a module that answers every Google Fonts CSS request with one `@font-face` whose
+  `src` is an absolute path to a `.woff2` on disk (`fetch-font-file.js` reads a path that starts
+  with `/` from disk). Exit 0 in about three minutes, `/settings/whatsapp` and `/onboarding`
+  built. It checks everything in the build except the real font download, which Railway's Docker
+  build does itself.
+- A trap the test database cannot catch: the status query first read
+  `` select(`phone, ${PREFILL_COLUMNS}`) ``, naming `phone` twice. `FakeDb` returns whole rows
+  whatever the select names, so every test passed. Fixed before it ran against Postgres; the five
+  columns were checked against migration 0001 by hand for the same reason.
+
+## 2026-12-17 — Setup wizard: every step now turns green by itself (not deployed)
+
+The owner again, on the live site: "after completing a step I have to refresh the page, they are not
+going green by its own". Live does not have the wizard fix below yet, and there the two steps that
+finish on the phone (WhatsApp, test order) never re-read anything. But the fix below was too narrow
+as well: it watched the test order only while that step was open, and the WhatsApp status only
+while its panel was mounted. Connect the number, click over to Products while waiting, and step 2
+stayed "To do".
+
+- **Now one poll for the whole page.** While anything is still to do and the tab is visible, the
+  wizard re-reads `GET /admin/readiness` every 5 s, whichever step is open, and at once when the tab
+  comes back into view (a merchant returning from WhatsApp on the same phone). It stops when all
+  seven are green. This replaced the test-order-only poll.
+- **Three traps, each found by measuring, not by reading:**
+  1. **A slow poll undid a fresh save.** A poll sent just before a save answers after the save's own
+     re-read, with the older state, and the step flipped back to "To do" until the next poll.
+     `readChecks()` keeps only the answer of the read that started last. Control run with that line
+     removed: Shop went DONE at 0.1 s, back to todo at 5.2 s, DONE again at 7.3 s. With it: DONE at
+     0.1 s and it stayed.
+  2. **`apiJson()` would have handed the save's re-read the poll's answer**, since it shares a GET
+     already on the wire. `readChecks()` calls `api()` directly.
+  3. **Chrome queued the re-read behind the poll.** The first measurement showed the save's re-read
+     "sent 0.2 s, answered 3.8 s": the same moment as the held-back poll and a later poll. Chrome's
+     HTTP cache lets one GET per URL run and makes identical ones wait. On the live site that is up
+     to one extra round trip (about half a second from Pakistan) whenever the two overlap.
+     `cache: 'no-store'` removes it: "sent 0.0 s, answered 0.0 s".
+- Checked on the mock, real code: shop saved → WhatsApp opens in 0.2 s; number connected "on the
+  phone" → green and Products opens in 2.7 s; a product and an area added "in another tab" → both
+  green in 5.0 s, the page stays put; bot saved → Test order opens in 0.2 s; order placed → green in
+  4.4 s; in the 11 s after all seven were green the page read the checks 0 times.
+- **Cost.** One readiness read is about ten small queries, so one merchant in the wizard is about
+  two queries a second while the tab is in front. Fine for a handful of shops setting up at once.
+
+The hassle, again from two sessions in one checkout:
+- The other session ran `next build` in this folder while this one's dev server was running: every
+  page 500'd with `Cannot find module '…/admin/.next/server/middleware-manifest.json'`. The mirror
+  image of the entry below, and this time this session was the one in the way, so its dev server
+  was stopped at once.
+- What worked after that: the test copy in its own `git worktree`, `next dev <worktree>/admin -p
+  3100` with `BACKEND_URL` pointing at the mock on 8189. Its own `.next`, its own ports, nothing
+  shared but `node_modules` (a symlink). The mock needs `/__sim/slow-next-readiness` (answer one
+  read late, with the state it saw on arrival) to test trap 1.
+- The first dev start in a new folder sits for a while on Google Fonts timeouts
+  (`AbortError … fetch-font-file.js`); it falls back and serves. Not an error to chase.
+
+## 2026-12-17 — Fix: a "0" that stayed in number boxes while typing (not deployed)
+
+The owner's report: in the delivery charges and in the discounts, the "0" should go away when
+something is typed, like the other grey placeholders. It was not a placeholder. It was a real zero.
+
+- **Reproduced first.** Settings, fresh shop: typing 15 into "Max discount %" showed **015**, 200
+  into "Default delivery (Rs)" showed **0200**, 250 into the Delivery card's "Default charge"
+  showed **0250**.
+- **Cause.** Those boxes are bound to a number in state (`value={n ?? 0}`,
+  `onChange={… Number(e.target.value)}`), so an unset value was rendered as the text "0" and the
+  typing was added after it. The zero then never left: React leaves a number box alone while its
+  text still parses to the number in state, and "015" parses to 15. In the two settings boxes the
+  zero could not even be deleted, because an empty box became `Number('') = 0` again.
+- **Fix.** `numBox()` in `admin/lib/format.ts`: zero or nothing is an empty box, and the box
+  carries `placeholder="0"` where zero really is what applies when it is left empty (max discount,
+  a tier's extra %, the two delivery charges). Applied to every box with the pattern: Settings (max
+  discount, haggle rounds, bulk tiers, AI calls per day), the Delivery card, the wizard's bot step
+  and the two catalog price boxes (clearing a price also left a "0"). Nothing about what is saved
+  changed: an empty box still saves 0.
+- **A box that saved nothing, removed.** "Default delivery (Rs)" in Settings → Negotiation rules.
+  `d6a6e86` (2026-10-13, review P2-7) took the delivery charge out of that card's save and its
+  commit message says "the duplicate delivery-charge input is gone", but the input stayed. Since
+  then typing there and pressing "Save negotiation rules" showed "Saved" and stored nothing
+  (checked: typed 200, saved, `defaultDeliveryCharge` still unset). The working box is "Default
+  charge (Rs)" in the Delivery card on the same page.
+- **Not done.** Haggle rounds and a tier's "pieces" show an empty box, with no grey hint, when
+  cleared: zero is not a valid value there and a hint would look like one. Saving them empty is
+  refused by the server, as before.
+
+Checked on the mock from the entry below: the three boxes now read 15, 250 and 5000 as typed; a
+tier's extra % cleared and retyped reads 8, not 08; saved values were 15 %, 8 %, 25000 and 500000
+paisa. Admin typecheck and `next lint` clean; `next build` 24 pages (again in a detached worktree).
+
+One false alarm: the browser console showed `ReferenceError: numBox is not defined` in
+`SettingsPage`. That was hot reload between two edits (the box used the helper a moment before the
+import was written), marked "from an earlier page load"; the final code has the import.
+
+**Another session's work is in the same file.** `admin/components/WhatsAppConnect.tsx` now holds
+that session's uncommitted website-field change and the wizard fix's `onChange` hunk side by side.
+Whoever commits first must stage only their own hunks.
+
+## 2026-12-17 — Order numbers: new ones read SC-, not SK- (not deployed; migration 0023 live since 2026-12-17)
+
+The owner's request: "change the ordernumbers from SK to SC". "SK" was left from the old name,
+Sahulatkaar; the product is Sahulatcart.
+
+- **Where the prefix lives.** One place decides it: the SQL function `next_order_number()` from
+  migration 0006. Nothing in the backend or the portal builds or parses the prefix (searched for
+  every `order_number` read that slices, matches or splits: none), so no TypeScript behaviour changes.
+- **Migration `0023_order_number_prefix_sc.sql`.** `create or replace` of that function with
+  `'SC-'`, grants restated. The counter row is untouched, so a shop whose last order was SK-1042
+  gets SC-1043 next; a new shop starts at SC-1001.
+- **Decision: orders already placed keep SK-.** Buyers hold that number on their slip and in their
+  chat. The live database has 4 orders, all SK-. `unique(merchant_id, order_number)` compares the
+  whole text and the counter never goes back, so the two prefixes cannot clash. If the owner wants
+  the old four renamed too, it is one `update orders set order_number = 'SC-' || substring(order_number from 4)`,
+  not done here.
+- **Kept in step.** The fake DB's JS twin (`test-support/fake-db.ts`), every test that names an
+  order number, the two template examples in `whatsapp/templates.ts`, the six spec docs, and the
+  marketing demo (`site/features.html`, `site/assets/site.js`). Left alone on purpose: this file's
+  history, migration 0006 (already applied, never edited), and `docs/fyp/v1-2026-11-08` (a delivered
+  report).
+- **Templates at Meta are not affected.** The example is only sent when a shop's templates are first
+  created (`ensureTemplates()` skips a shop that has any version), and the order number is a
+  parameter, not template text. Shops that connect from now on submit the SC- example.
+
+Checked: the SQL in a scratch Postgres, as db/README.md says to (all 22 migrations, a shop with two
+SK- orders, then 0023): SK-1001, SK-1002, then SC-1003; a new shop SC-1001, SC-1002; `anon` and
+`authenticated` both "permission denied". Backend typecheck clean. Backend suite: 600 pass, 9 fail.
+
+The hassle:
+- **The 9 failures are not this change.** All are in `describe('a plain yes while haggling closes at
+  the price on the table')` in `orchestrator.flow.test.ts`, expecting "Rs 720 final". That block is
+  not in `HEAD`; it is uncommitted work from another session in the same checkout (tests written
+  before their code). None mentions an order number, and every SC- assertion passes.
+- **The checkout is shared.** This was done on `main` beside a lot of uncommitted work that is not
+  mine (wizard, WhatsApp connect, prompts). Nothing was committed, and only `SK-` strings were
+  touched in files that also carry other people's edits.
+- **Live.** A read-only check first showed 0023 as the only pending migration and the live function
+  still returning SK-. `npm run db:migrate` then applied it (2026-12-17), and a second read-only
+  check showed the function holding `'SC-'`, `anon` and `authenticated` without execute rights,
+  `service_role` with them, and the 4 existing orders still SK-. No order has been placed since, so
+  the first SC- number has not been seen on a real order yet. The backend needs no deploy: it calls
+  the function and shows what comes back. The site demo changes ship with the next push that
+  touches `site/`.
+
+## 2026-12-17 — Fix: the setup wizard never moved on to the next step (not deployed)
+
+The owner's report: "when one step is completed it is not moving on to the next one automatically".
+
+- **Cause.** `admin/app/onboarding/page.tsx` chose the open step once, on load
+  (`if (cur) return cur` inside `setActive`), and nothing ever changed it afterwards. `git log -S"setActive("`
+  shows this was so from the first commit of the wizard (`a1adf2c`): a save re-read the checks, the
+  pill turned green, and the page stayed where it was. Not a regression; it was never built.
+- **Two more of the same kind, found while reproducing.** Step 2 kept saying "To do" after WhatsApp
+  connected, because the embedded `WhatsAppConnect` polls its own status and had no way to tell the
+  wizard. Step 7 says "the step turns green when the order is placed", but nothing re-read the
+  checks, so it only did after a reload.
+- **Fix.** One effect watches the checks: when the open step goes from to-do to done, the next step
+  still to do opens, its heading takes focus (so the page scrolls up from the Save button and a
+  screen reader announces it) and on a phone the step strip scrolls to it. `WhatsAppConnect` got an
+  `onChange` for a status change; the test-order step re-read `GET /admin/readiness` every 5 s
+  while it was open (replaced the same day by one poll for the whole page, entry above).
+- **Decision: three steps do not jump.** Products, delivery and payment are lists, and the first row
+  finishes the step. Jumping away after the first product would cut off the second. They stay open
+  and show a "Next: Delivery" button beside the Done pill (every done step shows it). Easy to change:
+  add the key to `AUTO_NEXT`.
+- **What it never does.** Saving a step that was already done does not move the page, and a merchant
+  who clicks another step while a save is on its way is left there (the effect looks at the step
+  that is open when the fresh checks land).
+- **Left as it is.** Payment is done from the start (cash on delivery defaults to on), so the walk
+  goes Delivery → Bot and never opens Payment by itself. The merchant can still click it.
+
+Checked by hand, since the admin has no test suite: a mock backend on :8080 with the shop held in
+memory, so saves really move the checks. Before the fix, saving step 1 left the page on step 1 and
+step 2 stayed "To do" with the panel showing "Connected". After it: step 1 → WhatsApp, the handshake
+→ Products, the first product stays with "Next: Delivery", the first area stays with "Next: Bot",
+the bot → Test order, and the test order turns green by itself ("7 of 7"). Re-saving the done step 1
+(PATCH 200) stayed on step 1. Also at 375 px wide. Admin typecheck and `next lint` clean; `next
+build` 24 pages.
+
+The hassle:
+- **The mock is gone again.** It lived in the session scratchpad, like the one from 2026-09-30.
+  Two things worth knowing for the next one. Fixture JSON is not enough for this page: the mock has
+  to keep the shop in memory and work out the seven checks from it, or no save ever moves a step.
+  And the `sk_auth` shortcut works with `{ access_token, refresh_token, token_type, expires_in,
+  expires_at, user }` where `expires_at` is in the future; supabase-js 2.110 then makes no call to
+  the auth server at all.
+- **`next build` failed with `PageNotFoundError: Cannot find module for page: /_document`** at
+  "Collecting page data", after compiling and type-checking cleanly. Not the change: somebody's
+  `npm run dev` for the admin started in this checkout while the build was running, and both write
+  `admin/.next`. Port 3000 was free when the build began; the build takes over a minute. The build
+  that passed ran in a detached `git worktree` with `node_modules` symlinked to this checkout's.
+- **Two sessions in one checkout.** Another session was editing backend files here at the same
+  time. Creating a branch in the shared folder switched the branch under it too; it was switched
+  back to `main` before anything was committed. Work that needs its own branch while the folder is
+  shared belongs in its own worktree.
+
 ## 2026-12-16 — Fix: "double XXL" read as two pieces; a second salaam mid-chat (not deployed)
 
 Two of the three things the live test turned up. Both are prompt wording in `llm/prompts.ts`, shared
-by both providers. Uncommitted; nothing is live.
+by both providers. **Live since 13:40 PKT the same day** (PR #66, `9414abe`: backend deploy SUCCESS,
+`/healthz` uptime reset, `/readyz` 200, `LLM_PROVIDER` still `anthropic`). Not yet retried from
+WhatsApp.
 
 - **A size was read as a quantity.** Reproduced on `claude-haiku-5-5` with the test chat: "Mujhe
   double XXL chahiye." and "double XL de do" came back `quantity: 2`; "XXL", "2XL", "3XL", "triple
@@ -54,7 +378,9 @@ read-only, from `messages`, `webhook_events`, `message_usage` and `notifications
 
 ## 2026-12-16 — Connect a number that is already on the WhatsApp Business app
 
-**Not committed, not deployed, never run against a real number.** Migration 0022 **is applied**
+**Live since 13:57 PKT** (PR #67, `5c6b111`): backend deploy SUCCESS and `/healthz` uptime reset;
+admin deploy SUCCESS and the live `/settings/whatsapp` script contains
+`whatsapp_business_app_onboarding`. **Never run against a real number.** Migration 0022 **is applied**
 (13:35 PKT, `npm run db:migrate`; the runner skipped the 21 recorded ones and applied only 0022).
 Checked after: the one existing number reads `on_business_app: false`, `/healthz` 200.
 
@@ -375,6 +701,29 @@ fail and the website Meta verified is unreachable.
 
 **Open.** Owner: look at the Railway dashboard, restore the plan, redeploy the three services, apply
 0021. Then confirm `/healthz` uptime, a "hi" to the test number, and a row in `message_usage`.
+
+## 2026-11-26 — SEO: why "sahulatcart" finds nothing, and a plan for product searches
+
+Docs only: [docs/launch/SEO-PLAN.md](docs/launch/SEO-PLAN.md). No site change yet, nothing committed.
+
+**The owner's report**: searching `sahulatcart` does not show the site, `sahulat cart` does.
+
+**The misleading symptom** was "the site isn't indexed for its own name". It is. Google rewrites the
+one-word query to **"sahulat card"** (the government Sehat Sahulat Card) and shows those results with
+a "Search instead for sahulatcart" link. With the correction off (`&nfpr=1`) the site is first, with
+About, Pricing, Instagram and LinkedIn under it; Bing shows it first too. So no tag, schema or keyword
+change fixes it; the head tags, robots.txt and canonical were all checked and are fine. It fades as
+real people search the one-word name and other sites use it.
+
+**Dead end worth knowing**: `site:sahulatcart.com` returned "did not match any documents" in the same
+signed-out session where the site ranked first. Do not read that operator as "not indexed"; use Search
+Console's URL Inspection.
+
+**What is actually missing**: the site is on page 1 for none of eight product searches checked
+(`whatsapp automation pakistan`, `whatsapp chatbot roman urdu`, `whatsapp business api price in
+pakistan`, …). One 1,100-word page carries all of them against competitors with a page per phrase and
+inbound links. The plan lists seven pages in order, the rules each must follow, the link work only the
+owner can do, and how to measure it. `sehat card` / `sahulat bazaar` are deliberately not targets.
 
 ## 2026-11-18 — Fix: the bot took 50 s+ to reply (slow Gemini model, no time limit on AI calls)
 

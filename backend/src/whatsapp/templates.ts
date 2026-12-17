@@ -33,14 +33,14 @@ export const TEMPLATE_DEFS: Record<'payment_update' | 'order_sent', TemplateDef>
     category: 'UTILITY',
     language: 'en',
     body: 'Assalam o alaikum {{1}}! Aapke order {{2}} ki payment {{3}}. Koi sawal ho to isi number par message karein. Shukriya!',
-    example: ['Ali', 'SK-1001', 'verify ho gayi hai, jald deliver karenge'],
+    example: ['Ali', 'SC-1001', 'verify ho gayi hai, jald deliver karenge'],
   },
   order_sent: {
     base: 'order_sent',
     category: 'UTILITY',
     language: 'en',
     body: 'Assalam o alaikum {{1}}, aapka order {{2}} bhej diya gaya hai. Jald aap tak pohanch jaye ga. Shukriya!',
-    example: ['Ali', 'SK-1001'],
+    example: ['Ali', 'SC-1001'],
   },
 };
 export type TemplateKind = keyof typeof TEMPLATE_DEFS;

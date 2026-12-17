@@ -3,6 +3,7 @@ import { getServiceClient } from '../lib/supabase';
 import { forbid, isManager, requireMerchant } from '../lib/auth';
 import { ConnectFailure, connectWhatsApp, disconnectWhatsApp, getConnectionStatus, retryConnect, sendTestMessage, syncBusinessProfile } from '../whatsapp/connect';
 import { resubmitTemplate } from '../whatsapp/templates';
+import { saveWebsite } from '../whatsapp/signup-prefill';
 import { notifyBuyerNow } from '../orchestrator/payment-service';
 
 /**
@@ -47,6 +48,15 @@ export async function whatsappRoutes(app: FastifyInstance): Promise<void> {
       }
       throw e;
     }
+  });
+
+  // The shop's website or social page. Meta's signup popup demands a website when it creates a
+  // business portfolio, so it is asked for once here and the popup is opened with it filled in.
+  app.put('/api/v1/admin/whatsapp/website', async (req, reply) => {
+    if (!isManager(req.merchantCtx!)) return forbid(reply);
+    const prefill = await saveWebsite(db, req.merchantCtx!.merchantId, (req.body as { website?: unknown } | null)?.website);
+    if (!prefill) return reply.code(400).send({ error: { code: 'BAD', message: 'Paste the full link to your website or page, for example https://instagram.com/yourshop' } });
+    return reply.send({ signupPrefill: prefill });
   });
 
   // FR-M3.3 — also what onboarding step 7 (P2) calls.

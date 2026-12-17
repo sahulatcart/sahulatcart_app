@@ -722,7 +722,7 @@ update the matching `message_templates` row by `wa_template_id` / `name`+`langua
       {
         "type": "body",
         "parameters": [
-          { "type": "text", "text": "SK-1042" },
+          { "type": "text", "text": "SC-1042" },
           { "type": "text", "text": "Rs 3500" }
         ]
       }

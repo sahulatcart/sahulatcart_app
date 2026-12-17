@@ -446,7 +446,7 @@ Customer detail response:
   "firstSeenAt": "2026-05-02T11:00:00Z",
   "lastSeenAt": "2026-07-01T08:30:00Z",
   "activeConversationId": "con_01...",
-  "recentOrders": [ { "id": "ord_01...", "orderNumber": "SK-1042", "status": "confirmed", "total": 480000 } ]
+  "recentOrders": [ { "id": "ord_01...", "orderNumber": "SC-1042", "status": "confirmed", "total": 480000 } ]
 }
 ```
 
@@ -574,7 +574,7 @@ Response:
 }
 ```
 Server computes `subtotal`, `discountTotal`, `deliveryCharge` (from `delivery_zones` by `area`+`city`),
-`total`, snapshots `nameSnapshot`/`unitPrice` per item. `orderNumber` (`SK-####`, unique per merchant)
+`total`, snapshots `nameSnapshot`/`unitPrice` per item. `orderNumber` (`SC-####`, unique per merchant)
 and `placedAt` are **assigned at `confirmed`, not at `draft`** (CD-15), so they are `null` on a freshly
 created draft. Response `201` full order:
 ```json
@@ -815,7 +815,7 @@ Item:
 {
   "id": "ntf_01...",
   "type": "payment_claim",
-  "title": "Payment claim on SK-1042",
+  "title": "Payment claim on SC-1042",
   "body": "Sana submitted a bank transfer screenshot (Rs. 9,800).",
   "data": { "orderId": "ord_01...", "paymentId": "pay_01..." },
   "channel": "portal",

@@ -50,9 +50,9 @@ function seed() {
     db.add('messages', { conversation_id: conv, merchant_id: mid, direction: 'inbound', sender: 'customer', type: 'text', body: 'salam', status: 'delivered' });
     db.add('messages', { conversation_id: conv, merchant_id: mid, direction: 'outbound', sender: 'bot', type: 'text', body: 'Walaikum salam!', status: 'sent' });
   }
-  db.add('orders', { merchant_id: 'M1', customer_id: c1.id, order_number: 'SK-1001', status: 'confirmed', payment_method: 'cod', payment_status: 'cod_pending', total: 85000, delivery_name: 'Ahmed', created_at: new Date().toISOString() });
+  db.add('orders', { merchant_id: 'M1', customer_id: c1.id, order_number: 'SC-1001', status: 'confirmed', payment_method: 'cod', payment_status: 'cod_pending', total: 85000, delivery_name: 'Ahmed', created_at: new Date().toISOString() });
   db.add('orders', { merchant_id: 'M1', customer_id: c1.id, order_number: null, status: 'draft', payment_method: 'unset', payment_status: 'unpaid', total: 0 });
-  db.add('orders', { merchant_id: 'M2', customer_id: c2.id, order_number: 'SK-2001', status: 'confirmed', payment_method: 'cod', payment_status: 'cod_pending', total: 5000, created_at: new Date().toISOString() });
+  db.add('orders', { merchant_id: 'M2', customer_id: c2.id, order_number: 'SC-2001', status: 'confirmed', payment_method: 'cod', payment_status: 'cod_pending', total: 5000, created_at: new Date().toISOString() });
   kurta = db.add('products', { merchant_id: 'M1', name: 'Kurta', price: 150000, cost: 90000, is_active: true, negotiable: true, max_discount_pct: null, min_price: null, deleted_at: null, images: ['M1/kurta/a.png'] }).id;
   db.add('products', { merchant_id: 'M1', name: 'Gone', price: 100, cost: 50, is_active: false, deleted_at: '2026-10-10T00:00:00Z', images: [] });
   db.add('products', { merchant_id: 'M2', name: 'Charger', price: 50000, cost: null, is_active: true, deleted_at: null, images: [] });
@@ -100,7 +100,7 @@ describe('GET /api/v1/platform/merchants/:id', () => {
 describe('orders, chats and catalog of one shop', () => {
   it('orders: only placed orders of that shop, with the status filter', async () => {
     let r = await app.inject({ method: 'GET', url: '/api/v1/platform/merchants/M1/orders', headers: fazal });
-    expect(r.json().orders.map((o: { order_number: string }) => o.order_number)).toEqual(['SK-1001']);
+    expect(r.json().orders.map((o: { order_number: string }) => o.order_number)).toEqual(['SC-1001']);
     r = await app.inject({ method: 'GET', url: '/api/v1/platform/merchants/M1/orders?status=cancelled', headers: fazal });
     expect(r.json().orders).toEqual([]);
   });

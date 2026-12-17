@@ -531,10 +531,10 @@ via Supabase Realtime (doc 01 §Realtime). Default channels can be overridden by
 ```json
 {
   "type": "new_order",
-  "title": "New order SK-1042 — Rs. 5,000",
+  "title": "New order SC-1042 — Rs. 5,000",
   "body": "COD order from Ali (0300-1234567), 2 items. Deliver to Gulshan, Karachi.",
   "data": {
-    "orderId": "…", "orderNumber": "SK-1042", "customerId": "…",
+    "orderId": "…", "orderNumber": "SC-1042", "customerId": "…",
     "customerName": "Ali", "customerWaId": "923001234567",
     "totalPaisa": 500000, "paymentMethod": "cod", "paymentStatus": "cod_pending",
     "itemCount": 2, "deliveryCity": "Karachi"
@@ -554,10 +554,10 @@ via Supabase Realtime (doc 01 §Realtime). Default channels can be overridden by
 ```json
 {
   "type": "payment_claim",
-  "title": "Payment claimed — SK-1042 (Rs. 5,000)",
+  "title": "Payment claimed — SC-1042 (Rs. 5,000)",
   "body": "Ali sent a bank-transfer screenshot. Verify against HBL •••4321.",
   "data": {
-    "orderId": "…", "orderNumber": "SK-1042", "paymentId": "…", "paymentClaimId": "…",
+    "orderId": "…", "orderNumber": "SC-1042", "paymentId": "…", "paymentClaimId": "…",
     "amountPaisa": 500000, "bankAccountId": "…", "bankName": "HBL",
     "accountLast4": "4321", "claimedAt": "2026-07-01T10:22:00Z"
   }
@@ -756,7 +756,7 @@ this doc only defines how they surface as notifications.
 
 ## B5. Example merchant-facing messages (English)
 
-- Portal toast (payment_claim): **"💰 Payment claimed on SK-1042 (Rs. 5,000) — tap to verify."**
+- Portal toast (payment_claim): **"💰 Payment claimed on SC-1042 (Rs. 5,000) — tap to verify."**
 - WhatsApp-to-merchant (utility template `merchant_payment_claim`, outside window):
   *"Sahulatcart: New payment claim on order {{1}} for Rs. {{2}}. Open the portal to verify: {{3}}"*
 - Email subject (template_status): **"Action needed: WhatsApp template 'payment_reminder' was rejected"**

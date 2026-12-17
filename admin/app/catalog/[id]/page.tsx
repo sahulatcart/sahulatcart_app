@@ -4,6 +4,7 @@ import { useParams } from 'next/navigation';
 import { ImagePlus, Loader2, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import AppShell, { BackLink, PageHead } from '../../../components/AppShell';
 import { api, apiError, apiJson } from '../../../lib/api';
+import { numBox } from '../../../lib/format';
 import { useToast } from '../../../components/Toast';
 
 interface Product {
@@ -156,7 +157,7 @@ export default function ProductDetail() {
           <div className="field"><label htmlFor="name">Name</label><input id="name" value={p.name} onChange={(e) => edit({ name: e.target.value })} /></div>
           <div className="field"><label htmlFor="sku">SKU</label><input id="sku" className="mono" value={p.sku ?? ''} onChange={(e) => edit({ sku: e.target.value || null })} /></div>
           <div className="grid-2 mb-2">
-            <div className="field m0"><label htmlFor="price">Price (Rs)</label><input id="price" className="num" type="number" min="0" step="any" value={p.price / 100} onChange={(e) => edit({ price: Math.round(Number(e.target.value) * 100) })} /></div>
+            <div className="field m0"><label htmlFor="price">Price (Rs)</label><input id="price" className="num" type="number" min="0" step="any" value={numBox(p.price / 100)} onChange={(e) => edit({ price: Math.round(Number(e.target.value) * 100) })} /></div>
             <div className="field m0"><label htmlFor="stock">Stock</label><input id="stock" className="num" type="number" min="0" placeholder="Not tracked" value={p.stock ?? ''} onChange={(e) => edit({ stock: e.target.value === '' ? null : Number(e.target.value) })} /></div>
           </div>
           <div className="divider" />

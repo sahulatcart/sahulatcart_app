@@ -5,6 +5,7 @@ import { ArrowRight, Bell, Landmark, MessageCircle, Plus, Save, Scale, Shield, S
 import AppShell, { EmptyState, PageHead } from '../../components/AppShell';
 import DeliveryZones, { type Zone } from '../../components/DeliveryZones';
 import { api, apiError, apiJson } from '../../lib/api';
+import { numBox } from '../../lib/format';
 import { useToast } from '../../components/Toast';
 import { ConfirmDialog } from '../../components/Dialog';
 
@@ -188,7 +189,7 @@ export default function SettingsPage() {
         </div>
         <div className="field">
           <label htmlFor="llm-cap">AI calls per day</label>
-          <input id="llm-cap" type="number" min={100} max={100000} step={100} value={s.settings.llmDailyCap ?? 2000} onChange={(e) => setS({ ...s, settings: { ...s.settings, llmDailyCap: Number(e.target.value) } })} onBlur={(e) => saveMessages(s.settings.afterFreeQuota ?? 'continue', Math.min(100000, Math.max(100, Number(e.target.value) || 2000)))} />
+          <input id="llm-cap" type="number" min={100} max={100000} step={100} value={numBox(s.settings.llmDailyCap ?? 2000)} onChange={(e) => setS({ ...s, settings: { ...s.settings, llmDailyCap: Number(e.target.value) } })} onBlur={(e) => saveMessages(s.settings.afterFreeQuota ?? 'continue', Math.min(100000, Math.max(100, Number(e.target.value) || 2000)))} />
           <div className="help">Past this, the bot hands chats to you instead of answering, so one busy day cannot use up the AI for every shop. 2,000 is plenty for a small shop.</div>
         </div>
       </div>
@@ -223,15 +224,14 @@ export default function SettingsPage() {
         <div className="card-head"><div><h2>Negotiation rules</h2><div className="desc">Limits the bot works within. Per-product settings in the catalog override these.</div></div></div>
         <div style={{ padding: '18px 22px' }}>
           <div className="form-row">
-            <div className="field"><label htmlFor="maxd">Max discount %</label><input id="maxd" type="number" min="0" max="100" value={nd.maxDiscountPct ?? 0} onChange={(e) => setNd({ maxDiscountPct: Number(e.target.value) })} className="mini num" /></div>
-            <div className="field"><label htmlFor="rounds">Haggle rounds</label><input id="rounds" type="number" min="1" max="10" value={nd.roundsMax ?? 3} onChange={(e) => setNd({ roundsMax: Number(e.target.value) })} className="mini num" /></div>
+            <div className="field"><label htmlFor="maxd">Max discount %</label><input id="maxd" type="number" min="0" max="100" placeholder="0" value={numBox(nd.maxDiscountPct)} onChange={(e) => setNd({ maxDiscountPct: Number(e.target.value) })} className="mini num" /></div>
+            <div className="field"><label htmlFor="rounds">Haggle rounds</label><input id="rounds" type="number" min="1" max="10" value={numBox(nd.roundsMax ?? 3)} onChange={(e) => setNd({ roundsMax: Number(e.target.value) })} className="mini num" /></div>
             <div className="field"><label htmlFor="stall">When haggling stalls</label>
               <select id="stall" value={nd.stalemateAction ?? 'handoff'} onChange={(e) => setNd({ stalemateAction: e.target.value as 'handoff' | 'hold_and_close' })} className="w-auto">
                 <option value="handoff">Hand the chat to me</option>
                 <option value="hold_and_close">Bot holds at its last price</option>
               </select>
             </div>
-            <div className="field"><label htmlFor="deliv">Default delivery (Rs)</label><input id="deliv" type="number" min="0" value={Math.round((s.settings.defaultDeliveryCharge ?? 0) / 100)} onChange={(e) => setS({ ...s, settings: { ...s.settings, defaultDeliveryCharge: Math.round(Number(e.target.value)) * 100 } })} className="mini num" style={{ width: 120 }} /></div>
           </div>
           <div className="divider" />
           <h3>Bulk discounts</h3>
@@ -239,9 +239,9 @@ export default function SettingsPage() {
           <div className="grid-1">
             {tiers.map((t, i) => (
               <div className="row" key={i}>
-                <input aria-label={`Tier ${i + 1} minimum pieces`} type="number" min="2" className="xs num" value={t.minQty} onChange={(e) => setTier(i, { minQty: Number(e.target.value) })} />
+                <input aria-label={`Tier ${i + 1} minimum pieces`} type="number" min="2" className="xs num" value={numBox(t.minQty)} onChange={(e) => setTier(i, { minQty: Number(e.target.value) })} />
                 <span className="hint">pieces or more →</span>
-                <input aria-label={`Tier ${i + 1} extra percent off`} type="number" min="0" max="100" className="xs num" value={t.extraDiscountPct} onChange={(e) => setTier(i, { extraDiscountPct: Number(e.target.value) })} />
+                <input aria-label={`Tier ${i + 1} extra percent off`} type="number" min="0" max="100" className="xs num" placeholder="0" value={numBox(t.extraDiscountPct)} onChange={(e) => setTier(i, { extraDiscountPct: Number(e.target.value) })} />
                 <span className="hint">% extra</span>
                 <button className="btn subtle icon-btn" onClick={() => setNd({ bulkTiers: tiers.filter((_, j) => j !== i) })} aria-label={`Remove tier ${i + 1}`}><Trash2 /></button>
               </div>

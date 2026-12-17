@@ -1,4 +1,6 @@
 // Validation for merchant-editable fields (admin API, CSV import). Money is integer paisa.
+import { normalizeWebsite } from './website';
+
 type Rules = Record<string, (v: unknown) => boolean>;
 const paisa = (v: unknown): boolean => Number.isInteger(v) && (v as number) > 0;
 const optional = (ok: (v: unknown) => boolean) => (v: unknown): boolean => v == null || ok(v);
@@ -44,6 +46,9 @@ export const invalidSettingsField = firstInvalid({
   unpaidExpiryHours: (v) => Number.isInteger(v) && (v as number) >= 6 && (v as number) <= 72, // P4: bank orders with no screenshot
   botEnabled: bool,
   upsellEnabled: bool,
+  // The link Meta's signup popup is pre-filled with. Saved tidied by PUT /whatsapp/website; this
+  // route only lets an already-tidied link (or null) through.
+  website: (v) => v === null || (typeof v === 'string' && normalizeWebsite(v) === v),
   // M5: what happens after the free 1,000 messages a month, and the daily AI-call cap per shop.
   afterFreeQuota: (v) => v === 'continue' || v === 'handoff',
   llmDailyCap: (v) => Number.isInteger(v) && (v as number) >= 100 && (v as number) <= 100_000,

@@ -50,7 +50,7 @@ describe('guard on replies that are not meant to quote a price', () => {
     expect(priceGuardOk('Salam! Is hafte Rs 500 off!', null, sanctionedNumbers({ kind: 'greeting', greetingText: 'Salam! Is hafte Rs 500 off!' }))).toBe(false);
   });
   it('allows the order number and numbers in the product name', () => {
-    expect(priceGuardOk('Order SK-1042 confirm ho gaya!', null, sanctionedNumbers({ kind: 'payment_verified', orderNumber: 'SK-1042' }))).toBe(true);
+    expect(priceGuardOk('Order SC-1042 confirm ho gaya!', null, sanctionedNumbers({ kind: 'payment_verified', orderNumber: 'SC-1042' }))).toBe(true);
     const quote = { kind: 'quote', productName: 'Air Max 270', priceRupees: 5000 } as const;
     expect(priceGuardOk('Air Max 270 ki price Rs 5000 hai.', 5000, sanctionedNumbers(quote))).toBe(true);
   });

@@ -224,7 +224,7 @@ Per-state detail:
 
 #### `confirming`
 - **Entry:** payment method selected (COD or bank); `orders.status='pending_confirmation'` — final review **before** any bank payment.
-- **Bot does:** shows the complete order (items, qty, unit prices, discounts, subtotal, delivery, total, address, payment method). Requires an explicit **accept** ("haan/confirm"). On yes → **finalize the existing order**: generate `order_number` (e.g. `SK-1042`, unique per merchant), `orders.status: pending_confirmation→confirmed`, set `placed_at`, decrement stock, generate slip → `slip_url`, send slip, `notifications.type='new_order'`.
+- **Bot does:** shows the complete order (items, qty, unit prices, discounts, subtotal, delivery, total, address, payment method). Requires an explicit **accept** ("haan/confirm"). On yes → **finalize the existing order**: generate `order_number` (e.g. `SC-1042`, unique per merchant), `orders.status: pending_confirmation→confirmed`, set `placed_at`, decrement stock, generate slip → `slip_url`, send slip, `notifications.type='new_order'`.
 - **`context`:** `pendingOrderId`.
 - **Transitions →** `completed` (COD — order confirmed, nothing left to pay), `awaiting_payment_proof` (bank — now collect the transfer proof), back to `order_building`/`collecting_delivery` (buyer changes mind), `handoff`.
 
@@ -499,7 +499,7 @@ Bot:      Theek hai — pehle order confirm kar lein, phir account details bhej 
   --- buyer confirms in `confirming`: pending_confirmation→confirmed, order_number/placed_at/slip ---
   → orders.payment_status='awaiting_payment'; state → awaiting_payment_proof
 
-Bot:      Order confirm ho gaya ✅ (Order #SK-1042). Ab payment ke liye ye hamara account hai 🏦:
+Bot:      Order confirm ho gaya ✅ (Order #SC-1042). Ab payment ke liye ye hamara account hai 🏦:
           Bank: Meezan Bank
           Title: Zara Collections
           Account #: 0123-4567890123
@@ -546,7 +546,7 @@ Bot:      Order confirm karne se pehle ek dafa check kar lein 📝:
 
 Customer: confirm
    → FINALIZE the existing orders + order_items row (already materialized on entry to
-     collecting_delivery, CD-15); generate order_number 'SK-1042' (unique per merchant);
+     collecting_delivery, CD-15); generate order_number 'SC-1042' (unique per merchant);
      orders.status: pending_confirmation → confirmed; placed_at=now();
      COD → payment_status stays 'cod_pending' (set earlier at COD selection, CD-17);
      bank → payment_status='awaiting_payment', then state → awaiting_payment_proof (CD-16;
@@ -555,7 +555,7 @@ Customer: confirm
      order_status_history: (pending_confirmation→confirmed, changed_by=bot)
      notifications.type='new_order' → merchant
 Bot:      Order confirm ho gaya! 🎉
-          Order #: SK-1042
+          Order #: SC-1042
           Total: Rs. 7,600 (COD)
           [Order slip attached 🧾]
           1-2 din me pohnch jayega. Shukriya! 😊
@@ -571,7 +571,7 @@ Bot:      Order confirm ho gaya! 🎉
 ```
 Customer: order kahan hai
    → ask_status; look up latest order for this customer; read orders.status
-Bot:      Aap ka order SK-1042 abhi 'preparing' me hai 📦 — 1-2 din me dispatch ho jayega.
+Bot:      Aap ka order SC-1042 abhi 'preparing' me hai 📦 — 1-2 din me dispatch ho jayega.
 Customer: shukriya
    → chitchat
 Bot:      Aap ka shukriya! 🙏 Zara Collections ko yaad rakhiyega 😊.

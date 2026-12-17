@@ -3,7 +3,7 @@ import type { BotState } from '@app/shared';
 import { logger } from '../lib/logger';
 import { decide } from '../negotiation';
 import type { NegotiationDefaults, ProductPricing } from '../negotiation/types';
-import { getLlmClient, isTemplateOnly, LlmUnavailableError, type ComposeContext, type DeliveryDetails, type ReplySpec } from '../llm';
+import { getLlmClient, isTemplateOnly, LlmUnavailableError, type Classification, type ComposeContext, type DeliveryDetails, type ReplySpec } from '../llm';
 import { sendButtons, sendDocument, sendImage, sendText } from '../whatsapp/client';
 import { chargeLlmCall, DEFAULT_LLM_DAILY_CAP, FREE_QUOTA, outboundThisMonth, withLlmBudget } from '../lib/usage';
 import { billingMode } from '../lib/billing';
@@ -61,7 +61,7 @@ export function coerceDefaults(raw: unknown): NegotiationDefaults {
   };
 }
 
-// Order statuses in the buyer's words (P8.3). "Aapka order SK-1001 bhej diya gaya hai."
+// Order statuses in the buyer's words (P8.3). "Aapka order SC-1001 bhej diya gaya hai."
 const STATUS_UR: Record<string, string> = {
   draft: 'abhi confirm nahi hua', pending_confirmation: 'abhi confirm nahi hua', confirmed: 'confirm ho chuka', awaiting_payment: 'payment ke intezar mein',
   paid: 'ki payment mil gayi', preparing: 'tayyar ho raha', dispatched: 'bhej diya gaya', delivered: 'deliver ho chuka', cancelled: 'cancel ho gaya', returned: 'wapas aa gaya',
@@ -343,14 +343,23 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
   if (STATUS_RE.test(text)) return orderStatusReply(db, ctx, context, state);
 
   // ── Shopping states: classify intent ──
-  let cls;
-  try {
-    await chargeLlmCall(); // M5 daily AI cap → the same handoff as an outage
-    cls = await getLlmClient().classify(text, { productNames: catalog.map((c) => c.name), history: cc.history });
-  } catch {
-    // The AI is down (quota/outage). Hand the chat to a person rather than promise a reply that never comes.
-    await handoff(db, ctx, cc, context, state, 'The AI is unavailable (quota or outage), so the bot handed this chat to you.');
-    return;
+  let cls: Classification;
+  if (state === 'negotiating' && isPlainYes(text)) {
+    // A plain yes ("g", "ji", "theek hai") to the price the bot just named is an accept, decided
+    // here and not by the model: Claude read "G" and "ji" as a greeting (2026-12-17), so the bot
+    // said salaam again and dropped the deal. Only while haggling, where the bot's last line always
+    // names a price; anywhere else a bare "ok" may answer something else, and the classifier reads
+    // it with the chat in front of it.
+    cls = { intent: 'accept', productQuery: null, quantity: null, offerPaisa: null, offerScope: null, language: 'roman_urdu' };
+  } else {
+    try {
+      await chargeLlmCall(); // M5 daily AI cap → the same handoff as an outage
+      cls = await getLlmClient().classify(text, { productNames: catalog.map((c) => c.name), history: cc.history });
+    } catch {
+      // The AI is down (quota/outage). Hand the chat to a person rather than promise a reply that never comes.
+      await handoff(db, ctx, cc, context, state, 'The AI is unavailable (quota or outage), so the bot handed this chat to you.');
+      return;
+    }
   }
 
   // Resolve product. Only carry the active item forward when the customer did NOT name a
@@ -696,11 +705,15 @@ const PAY_COD = 'pay_cod';
 const PAY_BANK = 'pay_bank';
 
 interface BankRow { id: string; bank_name: string; account_title: string; account_number: string; iban?: string | null }
-/** "haan", "ji", "ok", "theek hai" — a yes to the COD-only question. Whole-message anchored (free-text rule). */
+/**
+ * "haan", "ji", "jee", "g", "ok", "theek hai": a yes to the COD-only question, or to the price on the
+ * table while haggling. Whole-message anchored (free-text rule).
+ */
 // Whole-message yes only: "ji nahi", "ok pehle size batao" and "han lekin kitne din?" must NOT
 // place an order. Anchored at both ends, and any negation word refuses outright.
-const YES_RE = /^\s*(haan|han|ha|ji|g|ok|okay|theek|thik|yes|confirm|kar\s*do|kar\s*dein)(\s+(hai|h|bhai|ji|g|na))?\s*[.!]*\s*$/i;
+const YES_RE = /^\s*(haan|han|ha|ji|jee|g|ok|okay|theek|thik|yes|confirm|kar\s*do|kar\s*dein)(\s+(hai|h|bhai|ji|jee|g|na|haan|han))?\s*[.!]*\s*$/i;
 const NO_RE = /\b(nahi|nai|nahin|mat|no|nope|rehne|rehnay|abhi nahi)\b/i;
+const isPlainYes = (txt: string): boolean => YES_RE.test(txt) && !NO_RE.test(txt);
 
 /**
  * The ways this shop takes payment (P2 step 5, enforced): COD only while `settings.codEnabled` is
@@ -1010,7 +1023,7 @@ async function handlePayment(db: SupabaseClient, ctx: OrchestratorCtx, cc: Compo
     // otherwise both stay false → falls through to the re-ask below
   }
   // With COD the only method, the question was "confirm?" — a plain yes is a yes.
-  if (!wantsCod && !wantsBank && pm.cod && !pm.bank && YES_RE.test(txt) && !NO_RE.test(txt)) wantsCod = true;
+  if (!wantsCod && !wantsBank && pm.cod && !pm.bank && isPlainYes(txt)) wantsCod = true;
 
   // Only the methods the merchant enabled (P2 step 5). A disabled method is explained, then the other is used.
   if (wantsCod && !pm.cod) {

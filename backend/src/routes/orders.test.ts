@@ -31,7 +31,7 @@ beforeAll(async () => {
   fake.add('customers', { id: 'cust-1', merchant_id: 'M', wa_id: '923001112222' });
   fake.add('whatsapp_numbers', { id: 'num-1', merchant_id: 'M', phone_number_id: 'pn-1' });
   fake.add('conversations', { id: 'conv-1', merchant_id: 'M', customer_id: 'cust-1', whatsapp_number_id: 'num-1', window_expires_at: new Date(Date.now() + 3_600_000).toISOString(), context: {} });
-  orderId = fake.add('orders', { merchant_id: 'M', customer_id: 'cust-1', conversation_id: 'conv-1', order_number: 'SK-1001', status: 'confirmed', payment_method: 'cod', payment_status: 'cod_pending', slip_url: null }).id;
+  orderId = fake.add('orders', { merchant_id: 'M', customer_id: 'cust-1', conversation_id: 'conv-1', order_number: 'SC-1001', status: 'confirmed', payment_method: 'cod', payment_status: 'cod_pending', slip_url: null }).id;
   const { buildServer } = await import('../server');
   app = await buildServer();
   await app.ready();
@@ -68,7 +68,7 @@ describe('stages', () => {
 
 describe('cancel is a manager\'s action (SRS P4)', () => {
   let id: string;
-  beforeAll(() => { id = fake.add('orders', { merchant_id: 'M', customer_id: 'cust-1', conversation_id: 'conv-1', order_number: 'SK-1002', status: 'paid', payment_method: 'bank_transfer', payment_status: 'verified', slip_url: null }).id; });
+  beforeAll(() => { id = fake.add('orders', { merchant_id: 'M', customer_id: 'cust-1', conversation_id: 'conv-1', order_number: 'SC-1002', status: 'paid', payment_method: 'bank_transfer', payment_status: 'verified', slip_url: null }).id; });
   it('staff get 403', async () => {
     const r = await app.inject({ method: 'POST', url: `/api/v1/admin/orders/${id}/cancel`, headers: staff, payload: {} });
     expect(r.statusCode).toBe(403);

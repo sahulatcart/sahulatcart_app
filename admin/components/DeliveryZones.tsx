@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { Loader2, Plus, Trash2 } from 'lucide-react';
 import { api, apiError, rs } from '../lib/api';
+import { numBox } from '../lib/format';
 import { useToast } from './Toast';
 
 export interface Zone { id: string; area_name: string; city: string | null; charge: number; is_serviceable: boolean; eta_text: string | null }
@@ -19,8 +20,8 @@ export default function DeliveryZones({ s, onChange }: { s: DeliverySettings; on
   const toast = useToast();
   const [zone, setZone] = useState({ area_name: '', city: '', charge: '', eta_text: '' });
   const [defaults, setDefaults] = useState({
-    charge: String((s.settings.defaultDeliveryCharge ?? 0) / 100),
-    free: String((s.settings.freeDeliveryThreshold ?? 0) / 100),
+    charge: String(numBox((s.settings.defaultDeliveryCharge ?? 0) / 100)),
+    free: String(numBox((s.settings.freeDeliveryThreshold ?? 0) / 100)),
     everywhere: s.settings.deliveryConfigured === true,
   });
   const [busy, setBusy] = useState<string | null>(null);
@@ -82,8 +83,8 @@ export default function DeliveryZones({ s, onChange }: { s: DeliverySettings; on
       <form onSubmit={saveDefaults}>
         <h3>Everywhere else</h3>
         <div className="form-row">
-          <div className="field"><label htmlFor="d-charge">Default charge (Rs)</label><input id="d-charge" type="number" min="0" step="1" inputMode="numeric" className="mini num" value={defaults.charge} onChange={(e) => setDefaults({ ...defaults, charge: e.target.value })} /></div>
-          <div className="field"><label htmlFor="d-free">Free delivery above (Rs)</label><input id="d-free" type="number" min="0" step="1" inputMode="numeric" className="mini num" value={defaults.free} onChange={(e) => setDefaults({ ...defaults, free: e.target.value })} /></div>
+          <div className="field"><label htmlFor="d-charge">Default charge (Rs)</label><input id="d-charge" type="number" min="0" step="1" inputMode="numeric" className="mini num" placeholder="0" value={defaults.charge} onChange={(e) => setDefaults({ ...defaults, charge: e.target.value })} /></div>
+          <div className="field"><label htmlFor="d-free">Free delivery above (Rs)</label><input id="d-free" type="number" min="0" step="1" inputMode="numeric" className="mini num" placeholder="0" value={defaults.free} onChange={(e) => setDefaults({ ...defaults, free: e.target.value })} /></div>
         </div>
         <div className="field">
           <label style={{ display: 'flex', gap: 10, alignItems: 'flex-start', fontWeight: 400 }}>

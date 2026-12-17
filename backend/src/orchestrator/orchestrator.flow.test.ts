@@ -114,8 +114,8 @@ describe('order flow', () => {
 
     h.delivery = dha;
     expect(await say('Ali, House 5 Street 2, DHA Phase 5')).toContain('Rs 850'); // 700 + DHA zone 150
-    expect(await say('cash on delivery')).toContain('Order SK-1001 confirm');
-    expect(order()).toMatchObject({ status: 'confirmed', payment_method: 'cod', order_number: 'SK-1001', total: 85000 });
+    expect(await say('cash on delivery')).toContain('Order SC-1001 confirm');
+    expect(order()).toMatchObject({ status: 'confirmed', payment_method: 'cod', order_number: 'SC-1001', total: 85000 });
     expect(stock()).toBe(2);
 
     // A second confirm of the same order (double "cod", retry) changes nothing.
@@ -235,7 +235,7 @@ describe('guard rails', () => {
   it('if stock reservation fails, checkout stops and the order goes back to draft', async () => {
     delete db.rpcs.reserve_stock;
     await toPayment();
-    expect(await say('cash on delivery')).not.toContain('SK-1001');
+    expect(await say('cash on delivery')).not.toContain('SC-1001');
     expect(order().status).toBe('draft');
     expect(order().order_number).toBeNull();
     expect(db.rows('payments')).toHaveLength(0);
@@ -250,7 +250,7 @@ describe('M4: fewer messages, buttons, the window rule', () => {
     expect(ask.type).toBe('interactive');
     expect(ask.buttons).toEqual(['pay_cod', 'pay_bank']);
     expect(ask.body).toContain('Cash on Delivery');
-    expect(await tap('pay_cod', 'Cash on Delivery')).toContain('SK-1001');
+    expect(await tap('pay_cod', 'Cash on Delivery')).toContain('SC-1001');
     expect(order().payment_method).toBe('cod');
   });
 
@@ -282,7 +282,7 @@ describe('M4: fewer messages, buttons, the window rule', () => {
     const before = h.sent.length;
     await say('cash on delivery');
     expect(h.sent.length - before).toBe(1);
-    expect(h.sent.at(-1)!.body).toContain('SK-1001');
+    expect(h.sent.at(-1)!.body).toContain('SC-1001');
   });
 
   it('payment verified inside the window: one free-form message (the slip PDF carries the text)', async () => {
@@ -324,13 +324,13 @@ describe('M4: fewer messages, buttons, the window rule', () => {
     expect(r).toMatchObject({ ok: true, template: 'payment_update' });
     const s = h.sent.at(-1)!;
     expect(s.type).toBe('template');
-    expect(s.params).toEqual(['Ali', 'SK-1001', 'verify ho gayi hai, jald deliver karenge']);
+    expect(s.params).toEqual(['Ali', 'SC-1001', 'verify ho gayi hai, jald deliver karenge']);
     expect(order().pending_buyer_notice).toBeNull();
     expect(db.rows('messages').at(-1)).toMatchObject({ type: 'template', template_name: 'payment_update', sender: 'system' });
     // order_sent fills exactly two variables: the body is the one created in WhatsApp Manager.
     db.add('message_templates', { merchant_id: M, waba_id: 'W', name: 'order_sent', language: 'en', status: 'approved', rejection_reason: null, wa_template_id: 't2' });
     expect(await notifyBuyerNow(db.client, { merchantId: M }, order().id, 'order_sent')).toMatchObject({ ok: true, template: 'order_sent' });
-    expect(h.sent.at(-1)!.params).toEqual(['Ali', 'SK-1001']);
+    expect(h.sent.at(-1)!.params).toEqual(['Ali', 'SC-1001']);
   });
 
   it('a rejection after the window closed uses the same template with the reason', async () => {
@@ -383,7 +383,7 @@ describe('P2: only the payment methods the merchant enabled; the greeting', () =
     const ask = await toPayment();
     expect(ask).toContain('haan');
     expect(ask).not.toContain('bank transfer');
-    expect(await say('haan')).toContain('SK-1001');
+    expect(await say('haan')).toContain('SC-1001');
     expect(order().payment_method).toBe('cod');
   });
 
@@ -450,7 +450,7 @@ describe('M5: the message meter and the AI budget', () => {
     await toPayment();
     db.rows('merchants')[0]!.settings = { ...db.rows('merchants')[0]!.settings, afterFreeQuota: 'handoff' };
     setUsage({ outbound_count: 1000 });
-    expect(await tap('pay_cod', 'Cash on Delivery')).toContain('SK-1001'); // checkout finishes
+    expect(await tap('pay_cod', 'Cash on Delivery')).toContain('SC-1001'); // checkout finishes
     expect(convo().status).toBe('bot_active');
     // The next, new conversation (state completed → fresh) is handed over.
     expect(await say('salam, mug hai?', { intent: 'ask_price', productQuery: 'coffee mug' })).toContain('team se connect');
@@ -489,8 +489,57 @@ describe('go-live: the owner can test while the bot is off; a plain yes places a
     await say('han lekin kitne din?');
     expect(order().status).toBe('draft');
     expect(convo().current_state).toBe('selecting_payment');
-    expect(await say('haan')).toContain('SK-1001');
+    expect(await say('haan')).toContain('SC-1001');
     expect(order().status).toBe('confirmed');
+  });
+});
+
+// Live chat, 2026-12-17: the bot said "Rs 640 mein de deta hoon... pakka karein?", the buyer answered
+// "G" (ji), and the bot said salaam again and dropped the deal. The model reads g / ji / jee as a
+// greeting or small talk, so a plain yes to the price on the table is decided in code.
+describe('a plain yes while haggling closes at the price on the table', () => {
+  const haggle = async () => {
+    await say('mug?', { intent: 'ask_price', productQuery: 'coffee mug' });
+    expect(await say('600 me de do', { intent: 'make_offer', offerPaisa: 60000 })).toContain('Rs 720'); // counter
+    expect(convo().current_state).toBe('negotiating');
+  };
+
+  it.each(['G', 'g', 'ji', 'Jee', 'jee haan', 'G bhai', 'han ji', 'theek hai', 'ok'])('"%s" accepts the counter-offer, whatever the classifier would have said, with no AI call', async (yes) => {
+    await haggle();
+    const calls = h.classifyCalls;
+    const out = await say(yes, { intent: 'greet' }); // what the model returned for "G" in the live chat
+    expect(out).toContain('Rs 720 final');
+    expect(out).toContain('naam, address');
+    expect(out).not.toContain('Assalam');
+    expect(convo().current_state).toBe('collecting_delivery');
+    expect(db.rows('negotiations')[0]).toMatchObject({ status: 'agreed', agreed_price: 72000 });
+    expect(h.classifyCalls).toBe(calls);
+  });
+
+  it('the live chat, line for line: Rs 672, "aur kam kar dain", Rs 640, "G" closes at Rs 640', async () => {
+    await say('mug?', { intent: 'ask_price', productQuery: 'coffee mug' });
+    await say('kuch kam kar dein', { intent: 'reject' });
+    expect(await say('kam kr dain', { intent: 'reject' })).toContain('Rs 672');
+    expect(await say('Bhai please aur kam kar dainn😭😭', { intent: 'reject' })).toContain('Rs 640');
+    const out = await say('G', { intent: 'greet' });
+    expect(out).toContain('Rs 640 final');
+    expect(out).toContain('naam, address');
+    expect(convo().current_state).toBe('collecting_delivery');
+  });
+
+  it('a yes with anything else in it is still the classifier\'s call', async () => {
+    await haggle();
+    const calls = h.classifyCalls;
+    await say('ji nahi', { intent: 'reject' });
+    await say('ok lekin 650 kar dein', { intent: 'make_offer', offerPaisa: 65000 });
+    expect(h.classifyCalls).toBe(calls + 2);
+  });
+
+  it('outside haggling a bare "G" is not an order: the classifier decides', async () => {
+    const calls = h.classifyCalls;
+    expect(await say('G', { intent: 'greet' })).toContain('Assalam');
+    expect(h.classifyCalls).toBe(calls + 1);
+    expect(db.rows('negotiations')).toHaveLength(0);
   });
 });
 
@@ -655,9 +704,9 @@ describe('order-status questions (P8, FR-P8.3)', () => {
   it('after an order: the number and status, from the keyword and from the two intents', async () => {
     await toPayment();
     await say('cash on delivery');
-    expect(await say('status')).toContain('order SK-1001 confirm ho chuka hai');
-    expect(await say('order kahan pohncha', { intent: 'ask_status' })).toContain('SK-1001');
-    expect(await say('payment kar di', { intent: 'claim_paid' })).toContain('SK-1001');
+    expect(await say('status')).toContain('order SC-1001 confirm ho chuka hai');
+    expect(await say('order kahan pohncha', { intent: 'ask_status' })).toContain('SC-1001');
+    expect(await say('payment kar di', { intent: 'claim_paid' })).toContain('SC-1001');
   });
   it('mid-checkout, "status" answers without leaving the state; while awaiting a screenshot it asks for it on "payment kar di"', async () => {
     await toPayment();

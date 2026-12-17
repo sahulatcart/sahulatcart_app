@@ -113,10 +113,10 @@ describe('sending with per-merchant credentials', () => {
 
 describe('templates and buttons (M4)', () => {
   it('a template send carries the name, language and body parameters in order', async () => {
-    expect(await sendTemplate('PN-A', '923001', 'payment_update', ['Ali', 'SK-1', 'verify ho gayi hai', 'shukriya'])).toEqual({ waMessageId: 'wamid.OK' });
+    expect(await sendTemplate('PN-A', '923001', 'payment_update', ['Ali', 'SC-1', 'verify ho gayi hai', 'shukriya'])).toEqual({ waMessageId: 'wamid.OK' });
     expect(calls[0]!.body).toMatchObject({
       type: 'template',
-      template: { name: 'payment_update', language: { code: 'en' }, components: [{ type: 'body', parameters: [{ type: 'text', text: 'Ali' }, { type: 'text', text: 'SK-1' }, { type: 'text', text: 'verify ho gayi hai' }, { type: 'text', text: 'shukriya' }] }] },
+      template: { name: 'payment_update', language: { code: 'en' }, components: [{ type: 'body', parameters: [{ type: 'text', text: 'Ali' }, { type: 'text', text: 'SC-1' }, { type: 'text', text: 'verify ho gayi hai' }, { type: 'text', text: 'shukriya' }] }] },
     });
   });
 

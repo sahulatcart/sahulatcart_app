@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, ArrowRight, Check, FileUp, ImagePlus, Loader2, Plus, Rocket, Save, Scale, Send, Shield, Smartphone, Smile, Trash2, type LucideIcon } from 'lucide-react';
@@ -7,6 +7,7 @@ import AppShell, { Pill, PageHead } from '../../components/AppShell';
 import DeliveryZones, { type Zone } from '../../components/DeliveryZones';
 import { WhatsAppConnect } from '../../components/WhatsAppConnect';
 import { api, apiError, apiJson, dt, rs } from '../../lib/api';
+import { numBox } from '../../lib/format';
 import { useToast } from '../../components/Toast';
 
 type StepKey = 'profile' | 'whatsapp' | 'catalog' | 'delivery' | 'payment' | 'persona' | 'testOrder';
@@ -43,6 +44,17 @@ const STYLES: Record<string, { label: string; hint: string; Icon: LucideIcon; co
   standard: { label: 'Standard', hint: 'Balanced — a fair haggle over 3 rounds.', Icon: Scale, concessionSteps: [0.5, 0.8, 1.0], roundsMax: 3 },
   sakht: { label: 'Sakht', hint: 'Tough — small concessions over 4 rounds.', Icon: Shield, concessionSteps: [0.25, 0.5, 0.75, 1.0], roundsMax: 4 },
 };
+/**
+ * Steps that open the next one by themselves the moment they turn done. The other three are lists
+ * (products, areas, bank accounts): the first row finishes the step, and jumping away then would
+ * cut off the second. They get the "Next" button instead.
+ */
+const AUTO_NEXT: ReadonlySet<StepKey> = new Set(['profile', 'whatsapp', 'persona', 'testOrder']);
+/** The next step still to do after `from`, wrapping round to the earlier ones; undefined when none is left. */
+function nextTodo(r: Readiness, from: StepKey) {
+  const i = STEPS.findIndex((x) => x.key === from);
+  return [...STEPS.slice(i + 1), ...STEPS.slice(0, i)].find((x) => !r.steps[x.key].ok);
+}
 const paisa = (v: string): number => Math.round(Number(v || 0) * 100);
 const pretty = (phone?: string | null) => { const d = (phone ?? '').replace(/\D/g, ''); return d ? `+${d}` : '—'; }; // the pilot's row holds "+1555…" (review P2-14)
 
@@ -54,9 +66,22 @@ export default function Onboarding() {
   const [active, setActive] = useState<StepKey | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // The one reader of the seven checks. Reads overlap (the poll below, a save's own re-read), and an
+  // older answer must never land on top of a newer one, so only the read that started last is kept.
+  // Not apiJson(): it shares a GET already on the wire, which would hand the re-read after a save
+  // the answer to a poll sent before it. And `no-store`, because Chrome otherwise queues a GET
+  // behind an identical one still in flight (its cache lock), so that re-read waited for the poll.
+  const reads = useRef(0);
+  const readChecks = useCallback(async (): Promise<Readiness> => {
+    const mine = ++reads.current;
+    const res = await api('/api/v1/admin/readiness', { cache: 'no-store' });
+    if (!res.ok) throw new Error(await apiError(res));
+    const r = (await res.json()) as Readiness;
+    if (mine === reads.current) setReady(r);
+    return r;
+  }, []);
   const load = useCallback(async () => {
-    const [r, st] = await Promise.all([apiJson<Readiness>('/api/v1/admin/readiness'), apiJson<Settings>('/api/v1/admin/settings')]);
-    setReady(r);
+    const [r, st] = await Promise.all([readChecks(), apiJson<Settings>('/api/v1/admin/settings')]);
     setS(st);
     // Deep link (?step=) wins; else the first thing still to do; else the first step.
     setActive((cur) => {
@@ -64,8 +89,48 @@ export default function Onboarding() {
       const q = new URLSearchParams(window.location.search).get('step') as StepKey | null;
       return q && STEPS.some((x) => x.key === q) ? q : r.failing[0] ?? 'profile';
     });
-  }, []);
+  }, [readChecks]);
   useEffect(() => { load().catch(() => toast('Could not load your setup', 'error')); }, [load, toast]);
+
+  // Move on by itself: when fresh checks show the open step has just turned done, open the next one
+  // still to do. Until 2026-12-17 the open step was chosen once, on load, and a save only turned its
+  // pill green. Watching the checks (not the save buttons) also covers the steps that finish away
+  // from this page (see the poll below), and never moves a merchant who clicked to another step
+  // while a save was on its way.
+  const seen = useRef<Readiness | null>(null);
+  const moved = useRef(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const stepList = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    const was = seen.current;
+    seen.current = ready;
+    if (!was || !ready || !active || !AUTO_NEXT.has(active)) return;
+    if (was.steps[active].ok || !ready.steps[active].ok) return;
+    const next = nextTodo(ready, active);
+    if (next) { moved.current = true; setActive(next.key); }
+  }, [ready, active]);
+  // After such a move, or the Next button (which vanishes under the pointer), the new step's heading
+  // takes focus: a screen reader announces it, the page scrolls back up from the Save button, and on
+  // a phone the step strip follows.
+  useEffect(() => {
+    if (!moved.current) return;
+    moved.current = false;
+    heading.current?.focus();
+    stepList.current?.querySelector('li.now')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [active]);
+
+  // Steps also finish away from this page: the WhatsApp handshake and the test order happen on the
+  // merchant's phone, and a product can be added in another tab. Nothing tells this page, so while
+  // anything is still to do it re-reads the checks every few seconds, whichever step is open, and
+  // at once when the tab comes back into view. Without this a step went green only after a refresh.
+  const pending = !!ready && !ready.ready;
+  useEffect(() => {
+    if (!pending) return;
+    const read = () => { if (!document.hidden) readChecks().catch(() => {}); };
+    const t = setInterval(read, 5000);
+    document.addEventListener('visibilitychange', read);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', read); };
+  }, [pending, readChecks]);
 
   async function goLive() {
     setBusy(true);
@@ -84,13 +149,14 @@ export default function Onboarding() {
   const done = ready ? 7 - ready.failing.length : 0;
   const step = STEPS.find((x) => x.key === active) ?? STEPS[0]!;
   const result = ready?.steps[step.key];
+  const next = ready ? nextTodo(ready, step.key) : undefined;
 
   return (
     <AppShell>
       <PageHead title="Set up your shop" sub={ready ? `${done} of 7 steps done — the bot goes live when all seven are green` : 'Checking your setup…'} />
       <div className="wizard">
         <div className="card">
-          <ol className="wizard-steps" aria-label="Setup steps">
+          <ol className="wizard-steps" aria-label="Setup steps" ref={stepList}>
             {STEPS.map((x, i) => {
               const st = ready?.steps[x.key];
               const cls = `${x.key === active ? 'now' : ''} ${st?.ok ? 'ok' : st?.problem ? 'bad' : ''}`;
@@ -114,11 +180,14 @@ export default function Onboarding() {
         </div>
 
         <div className="card pad">
-          <h2>{step.title}</h2>
+          <h2 ref={heading} tabIndex={-1}>{step.title}</h2>
           <p className="hint mb-2">{step.hint}</p>
           {result && (
             result.ok
-              ? <div className="pill success mb-2"><span className="dot" aria-hidden />Done</div>
+              ? <div className="row gap-1 mb-2">
+                  <span className="pill success"><span className="dot" aria-hidden />Done</span>
+                  {next && <button type="button" className="btn ghost sm" onClick={() => { moved.current = true; setActive(next.key); }}>Next: {next.label} <ArrowRight aria-hidden /></button>}
+                </div>
               : <div className={result.problem ? 'form-error' : 'callout'} role={result.problem ? 'alert' : undefined} style={{ marginBottom: 16 }}>
                   {result.problem ? <AlertCircle aria-hidden /> : null}
                   <span>{result.reason}</span>
@@ -127,7 +196,7 @@ export default function Onboarding() {
           {!s ? <div className="skeleton" style={{ height: 160 }} /> : (
             <>
               {step.key === 'profile' && <ProfilePanel key={s.business_name + (s.phone ?? '')} s={s} onChange={load} />}
-              {step.key === 'whatsapp' && <WhatsAppConnect embedded />}
+              {step.key === 'whatsapp' && <WhatsAppConnect embedded onChange={load} />}
               {step.key === 'catalog' && <ProductsPanel onChange={load} />}
               {step.key === 'delivery' && <DeliveryZones s={s} onChange={load} />}
               {step.key === 'payment' && <PaymentPanel s={s} onChange={load} />}
@@ -354,7 +423,7 @@ function PaymentPanel({ s, onChange }: { s: Settings; onChange: () => Promise<vo
 /** Step 6: name, style, greeting and the two negotiation limits. */
 function BotPanel({ s, onChange }: { s: Settings; onChange: () => Promise<void> }) {
   const toast = useToast();
-  const [f, setF] = useState({ name: s.bot_persona?.name ?? '', style: s.bot_persona?.style ?? 'standard', greeting: s.bot_persona?.greeting ?? '', maxDiscountPct: String(s.negotiation_defaults.maxDiscountPct ?? 15), roundsMax: String(s.negotiation_defaults.roundsMax ?? 3) });
+  const [f, setF] = useState({ name: s.bot_persona?.name ?? '', style: s.bot_persona?.style ?? 'standard', greeting: s.bot_persona?.greeting ?? '', maxDiscountPct: String(numBox(s.negotiation_defaults.maxDiscountPct ?? 15)), roundsMax: String(s.negotiation_defaults.roundsMax ?? 3) });
   const [busy, setBusy] = useState(false);
 
   async function save(e: React.FormEvent) {
@@ -388,7 +457,7 @@ function BotPanel({ s, onChange }: { s: Settings; onChange: () => Promise<void> 
       </div>
       <div className="field"><label htmlFor="bot-greet">Greeting</label><input id="bot-greet" value={f.greeting} onChange={(e) => setF({ ...f, greeting: e.target.value })} placeholder="Assalam-o-Alaikum! Ali Garments mein khush aamdeed." maxLength={200} /><div className="help">The first line a new customer gets. Your business hours are added after it.</div></div>
       <div className="form-row">
-        <div className="field"><label htmlFor="bot-maxd">Max discount %</label><input id="bot-maxd" type="number" min="0" max="100" className="mini num" value={f.maxDiscountPct} onChange={(e) => setF({ ...f, maxDiscountPct: e.target.value })} /></div>
+        <div className="field"><label htmlFor="bot-maxd">Max discount %</label><input id="bot-maxd" type="number" min="0" max="100" className="mini num" placeholder="0" value={f.maxDiscountPct} onChange={(e) => setF({ ...f, maxDiscountPct: e.target.value })} /></div>
         <div className="field"><label htmlFor="bot-rounds">Haggle rounds</label><input id="bot-rounds" type="number" min="1" max="10" className="mini num" value={f.roundsMax} onChange={(e) => setF({ ...f, roundsMax: e.target.value })} /></div>
       </div>
       <button className="btn" disabled={busy}>{busy ? <Loader2 className="spin" aria-hidden /> : <Save aria-hidden />} Save bot</button>
