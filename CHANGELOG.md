@@ -2,6 +2,40 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-28 — Price: Rs 5,000 a month, first month free (site and app; not deployed)
+
+Branch `feat/pricing-5000-12000`. Uzair asked for "2500 to 5000 per month, 1st month free, Meta messages
+billed to the merchant's own card".
+
+- **The snag:** Rs 2,500 (Chhota) existed only on the website, Rs 5,000 was already Dukaan's price, and
+  the app invoiced something else again (Basic Rs 2,999, Pro Rs 7,999). Uzair chose two plans: Chhota is
+  gone, Dukaan is Rs 5,000 and Karobaar Rs 12,000, on the site and in the app's defaults. The site now
+  calls them **Basic** and **Pro**, as the app does.
+- **Pro is marked "Coming soon" on the site and its "Baat karein" button is disabled.** Its card promises several WhatsApp numbers (the app allows
+  one per shop, on any plan) and Meta sync (switched off 2026-12-17). The app's Billing page still lets a
+  merchant ask for Pro; the founders apply such a request by hand, so it was left alone.
+  `.plans` is a two-column grid now.
+- **The free month needed no code.** Every new shop already gets 30 days; the site now says so.
+- **A false claim removed.** The footnote said customer-started chats are free. Since 2026-10-01 Meta
+  charges for replies after 1,000 free ones a month per number (Meta's pricing page, checked today).
+- **Chat limits removed from the page** (Dukaan "1,500", Karobaar "Unlimited"): the app never matched
+  them (1,000 and 5,000). Dukaan now names Meta's 1,000 free messages.
+
+**Railway, checked 2026-12-28 (names only, nothing changed).** `PLAN_BASIC_PRICE_PAISA` and
+`PLAN_PRO_PRICE_PAISA` are not set on the backend, so the new defaults apply as soon as this deploys.
+Invoices already issued keep their amount. **`PLATFORM_BANK_DETAILS` is not set either**: an invoice tells
+the merchant "bank details not set yet; contact support", so nobody can pay until it is. `RESEND_API_KEY`
+is also missing, so invoice and trial notices reach the portal only, never email.
+
+**Checked.** Typecheck and all 757 backend tests. At full speed on Uzair's machine 13 route test files died
+with "Hook timed out in 10000ms" (the server boot, not the change); `--maxWorkers=4 --hookTimeout=60000`
+passes them all.
+
+**Left for later, waiting for Fazal.** The bot stopping at 1,000 messages a month and restarting on the
+1st, counted per message and not per chat. A first version was written before PR #70 and parked untested
+in a git stash on Uzair's machine ("PARKED 2026-12-28"); #70 rewrote the orchestrator, so expect to redo
+that part. Also open: online payment for merchants (today it is a bank transfer marked paid by hand).
+
 ## 2026-12-23 — The bot's replies redesigned: the model reads, the code decides; all 19 audit cases fixed (not deployed)
 
 The owner, after the audit below: "Fix all 19 cases, but don't patch them one by one. Redesign the

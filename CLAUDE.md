@@ -712,6 +712,10 @@ Rules that are easy to break:
   while an invoice is past due or the month's conversation allowance is used, never mid-checkout,
   and a shop with no subscription row sells. The job runs every 6 h in production and is idempotent.
   A lapsed pilot is invoiced for Basic. Nothing in billing ever moves money (invariant 2).
+  A price lives in three places that must change together (since 2026-12-28: Basic Rs 5,000,
+  Pro Rs 12,000, the same names on the site): `site/pricing.html`, the `PLAN_*_PRICE_PAISA` defaults
+  in config.ts, and the same variables on Railway, which win over the defaults if set. The site marks
+  Pro "Coming soon": several WhatsApp numbers per shop is not built, and Meta sync is switched off.
 - **Order stages** (P4, since 2026-10-13): [orchestrator/order-stages.ts](backend/src/orchestrator/order-stages.ts)
   moves an order confirmed/paid → preparing → dispatched → delivered, one step at a time (`STAGE_FROM`),
   through the same `transition()`; anything else is 409. Routes are in
