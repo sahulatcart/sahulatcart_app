@@ -16,10 +16,11 @@ vi.mock('../whatsapp/client', () => ({
 }));
 vi.mock('../llm', async (importOriginal) => {
   const real = await importOriginal<typeof import('../llm')>();
+  const { blankRead } = await import('../test-support/flow-mocks');
   return { ...real, getLlmClient: () => ({
-    classify: async () => ({ intent: 'greet', productQuery: null, quantity: null, offerPaisa: null, offerScope: null, language: 'roman_urdu' }),
+    readTurn: async () => ({ ...blankRead(), kind: 'greeting' }),
     compose: async () => { throw new real.LlmUnavailableError('phrasing off in tests'); },
-    extractDelivery: async () => null, transcribeAudio: async () => null, describeImage: async () => null,
+    transcribeAudio: async () => null, describeImage: async () => null,
   }) };
 });
 
@@ -156,5 +157,17 @@ describe('a reply the merchant sends from the WhatsApp Business app', () => {
     // Their 24-hour reply window was never opened, so the portal must not offer a free-form reply.
     expect(new Date(chatOf('923004444444').window_expires_at).getTime()).toBeLessThanOrEqual(Date.now());
     expect(sent.texts).toHaveLength(repliesBefore);
+  });
+});
+
+describe('a number that is also on the WhatsApp Business app', () => {
+  it('a new contact’s greeting gets the plain line: the number’s flag reaches the bot', async () => {
+    fake.add('merchants', { id: 'M2', business_name: 'Bilal Traders', status: 'active', phone: '923008888888', settings: { botEnabled: true }, bot_persona: {}, negotiation_defaults: {}, business_hours: null });
+    fake.add('whatsapp_numbers', { id: 'num-2', merchant_id: 'M2', phone_number_id: 'PN2', status: 'connected', on_business_app: true });
+    const repliesBefore = sent.texts.length;
+    const body = payload('wamid.app.1', 'salam').replace('"phone_number_id":"PN1"', '"phone_number_id":"PN2"');
+    expect((await post(body, sign(body))).statusCode).toBe(200);
+    await drain();
+    expect(sent.texts.slice(repliesBefore).map((t) => t.body)).toEqual(['Ji! Kaise madad kar sakta hoon?']);
   });
 });

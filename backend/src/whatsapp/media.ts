@@ -39,7 +39,8 @@ export async function uploadScreenshot(
   mimeType: string
 ): Promise<string | null> {
   const cfg = loadConfig();
-  const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
+  // A bank app's receipt is often a PDF, not a picture. The extension is how the portal knows which it is opening.
+  const ext = mimeType.includes('pdf') ? 'pdf' : mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
   const key = `${merchantId}/${orderId}/${crypto.randomUUID()}.${ext}`;
   const { error } = await db.storage
     .from(cfg.STORAGE_BUCKET_PAYMENT_SCREENSHOTS)

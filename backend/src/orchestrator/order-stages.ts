@@ -38,6 +38,17 @@ export async function markPreparing(db: SupabaseClient, a: Actor, orderId: strin
   return { ok: true };
 }
 
+/**
+ * The merchant's "Delivery estimate" box as a sentence for the buyer. A bare number ("3", "2-3")
+ * means days; anything else is the merchant's own wording and gets a label, so it never reads as a
+ * stray "3." at the end of the notice.
+ */
+export function etaLine(eta: string): string {
+  const t = eta.trim().replace(/[.\s]+$/, '');
+  if (/^\d+(\s*(-|–|to|se)\s*\d+)?$/i.test(t)) return `${t} din mein pohanch jaye ga.`;
+  return `Delivery: ${t}.`;
+}
+
 export async function markDispatched(db: SupabaseClient, a: Actor, orderId: string, d: DispatchDetails = {}): Promise<ActionResult> {
   const from = await currentStatus(db, a, orderId);
   if (!from) return { ok: false, status: 404, message: 'Order not found' };
@@ -57,7 +68,7 @@ export async function markDispatched(db: SupabaseClient, a: Actor, orderId: stri
   const line = [
     `Aap ka order ${r.order.order_number ?? ''} bhej diya gaya hai.`.replace('  ', ' '),
     courier ? `Courier: ${courier}${trackingRef ? ` (${trackingRef})` : ''}.` : '',
-    etaText ? `${etaText}.` : 'Jald pohanch jaye ga, shukriya!',
+    etaText ? etaLine(etaText) : 'Jald pohanch jaye ga, shukriya!',
   ].filter(Boolean).join(' ');
   await notifyBuyer(db, r.order, line, null, 'order_sent');
   return { ok: true };

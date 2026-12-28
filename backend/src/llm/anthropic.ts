@@ -1,27 +1,25 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { BotIntent } from '@app/shared';
 import { loadConfig } from '../config';
 import { logger } from '../lib/logger';
 import { type CallLimits, COMPOSE_LIMITS, MEDIA_LIMITS, SLOW_CALL_MS, TEXT_LIMITS } from './limits';
-import { toClassification, toDelivery } from './parse';
-import { classifyPrompt, deliveryPrompt, describeImagePrompt, replySpecToPrompt } from './prompts';
+import { toTurnRead } from './parse';
+import { describeImagePrompt, replySpecToPrompt, turnPrompt } from './prompts';
 import {
-  type ClassifyContext,
-  type Classification,
   type ComposeContext,
   type ComposedSpec,
-  type DeliveryDetails,
   type LlmClient,
   LlmUnavailableError,
+  type TurnInput,
+  type TurnRead,
 } from './types';
 
 /**
- * Claude (Anthropic API) for everything that is text or an image: intent, replies, addresses,
- * product photo descriptions. Claude takes no audio, so voice notes go to the client passed in
+ * Claude (Anthropic API) for everything that is text or an image: reading each message (with the
+ * address in it), phrasing replies, product photo descriptions. Claude takes no audio, so voice notes go to the client passed in
  * (Gemini; see llm/index.ts).
  *
  * The same rule as the Gemini client: any failure becomes LlmUnavailableError, which is the
- * orchestrator's "AI down" path (classify hands the chat over, compose ships the template).
+ * orchestrator's "AI down" path (a failed read hands the chat over, compose ships the template).
  */
 
 let cached: { key: string; client: Anthropic } | undefined;
@@ -122,20 +120,6 @@ export async function callClaude(
 // anyOf with null (Gemini's `nullable: true` is not JSON Schema and is refused).
 const orNull = (schema: Record<string, unknown>) => ({ anyOf: [schema, { type: 'null' }] });
 
-const CLASSIFY_SCHEMA = {
-  type: 'object',
-  properties: {
-    intent: { type: 'string', enum: [...BotIntent] },
-    productQuery: orNull({ type: 'string' }),
-    quantity: orNull({ type: 'integer' }),
-    offerRupees: orNull({ type: 'number' }),
-    offerScope: orNull({ type: 'string', enum: ['per_unit', 'total'] }),
-    language: { type: 'string', enum: ['roman_urdu', 'english', 'urdu'] },
-  },
-  required: ['intent', 'productQuery', 'quantity', 'offerRupees', 'offerScope', 'language'],
-  additionalProperties: false,
-};
-
 const DELIVERY_SCHEMA = {
   type: 'object',
   properties: {
@@ -149,6 +133,28 @@ const DELIVERY_SCHEMA = {
   additionalProperties: false,
 };
 
+/** The turn read: every field required, so the model cannot skip one it finds awkward. */
+const TURN_SCHEMA = {
+  type: 'object',
+  properties: {
+    reply: { type: 'string' },
+    kind: { type: 'string', enum: ['greeting', 'thanks', 'shopping', 'order', 'other'] },
+    productQuery: orNull({ type: 'string' }),
+    quantity: orNull({ type: 'integer' }),
+    shop: orNull({ type: 'string', enum: ['price', 'offer', 'order', 'photo'] }),
+    offerRupees: orNull({ type: 'number' }),
+    offerScope: orNull({ type: 'string', enum: ['per_unit', 'total'] }),
+    delivery: DELIVERY_SCHEMA,
+    payment: orNull({ type: 'string', enum: ['cod', 'bank'] }),
+    answer: orNull({ type: 'string', enum: ['yes', 'no'] }),
+    orderRequest: orNull({ type: 'string', enum: ['status', 'paid', 'cancel', 'change'] }),
+    needsHuman: { type: 'boolean' },
+    needsMerchant: { type: 'boolean' },
+  },
+  required: ['reply', 'kind', 'productQuery', 'quantity', 'shop', 'offerRupees', 'offerScope', 'delivery', 'payment', 'answer', 'orderRequest', 'needsHuman', 'needsMerchant'],
+  additionalProperties: false,
+};
+
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] as const;
 type ImageType = (typeof IMAGE_TYPES)[number];
 
@@ -156,15 +162,10 @@ export class AnthropicClient implements LlmClient {
   /** `voice` transcribes voice notes; Claude's API accepts text and images only. */
   constructor(private readonly voice: Pick<LlmClient, 'transcribeAudio'>) {}
 
-  async classify(text: string, ctx: ClassifyContext): Promise<Classification> {
-    const raw = await callClaude({ content: classifyPrompt(text, ctx), maxTokens: 500, schema: CLASSIFY_SCHEMA });
-    return toClassification(raw);
-  }
-
-  /** Throws LlmUnavailableError when the AI is down, so the caller can hand off instead of re-asking forever. */
-  async extractDelivery(text: string, history?: string[]): Promise<DeliveryDetails> {
-    const raw = await callClaude({ content: deliveryPrompt(text, history), maxTokens: 500, schema: DELIVERY_SCHEMA });
-    return toDelivery(raw);
+  /** A reply of two short sentences plus the fields is about 250 tokens; 800 leaves room, and an answer cut off there is a failure. */
+  async readTurn(input: TurnInput): Promise<TurnRead> {
+    const raw = await callClaude({ content: turnPrompt(input), maxTokens: 800, schema: TURN_SCHEMA });
+    return toTurnRead(raw);
   }
 
   async compose(spec: ComposedSpec, ctx: ComposeContext): Promise<string> {

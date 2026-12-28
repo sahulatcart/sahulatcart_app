@@ -1,17 +1,15 @@
-import { BotIntent } from '@app/shared';
 import { loadConfig } from '../config';
 import { logger } from '../lib/logger';
 import { type CallLimits, COMPOSE_LIMITS, MEDIA_LIMITS, SLOW_CALL_MS, TEXT_LIMITS } from './limits';
-import { toClassification, toDelivery } from './parse';
-import { classifyPrompt, deliveryPrompt, describeImagePrompt, replySpecToPrompt, TRANSCRIBE_PROMPT } from './prompts';
+import { toTurnRead } from './parse';
+import { describeImagePrompt, replySpecToPrompt, TRANSCRIBE_PROMPT, turnPrompt } from './prompts';
 import {
-  type ClassifyContext,
-  type Classification,
   type ComposeContext,
   type ComposedSpec,
-  type DeliveryDetails,
   type LlmClient,
   LlmUnavailableError,
+  type TurnInput,
+  type TurnRead,
 } from './types';
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -110,35 +108,34 @@ const DELIVERY_SCHEMA = {
   },
 };
 
-const CLASSIFY_SCHEMA = {
+// Gemini's twin of the Anthropic TURN_SCHEMA (`nullable` here, anyOf-with-null there).
+const TURN_SCHEMA = {
   type: 'object',
   properties: {
-    intent: { type: 'string', enum: [...BotIntent] },
+    reply: { type: 'string' },
+    kind: { type: 'string', enum: ['greeting', 'thanks', 'shopping', 'order', 'other'] },
     productQuery: { type: 'string', nullable: true },
     quantity: { type: 'integer', nullable: true },
+    shop: { type: 'string', enum: ['price', 'offer', 'order', 'photo'], nullable: true },
     offerRupees: { type: 'number', nullable: true },
     offerScope: { type: 'string', enum: ['per_unit', 'total'], nullable: true },
-    language: { type: 'string', enum: ['roman_urdu', 'english', 'urdu'] },
+    delivery: DELIVERY_SCHEMA,
+    payment: { type: 'string', enum: ['cod', 'bank'], nullable: true },
+    answer: { type: 'string', enum: ['yes', 'no'], nullable: true },
+    orderRequest: { type: 'string', enum: ['status', 'paid', 'cancel', 'change'], nullable: true },
+    needsHuman: { type: 'boolean' },
+    needsMerchant: { type: 'boolean' },
   },
-  required: ['intent', 'language'],
+  required: ['reply', 'kind', 'needsHuman', 'needsMerchant'],
 };
 
 export class GeminiClient implements LlmClient {
-  async classify(text: string, ctx: ClassifyContext): Promise<Classification> {
+  async readTurn(input: TurnInput): Promise<TurnRead> {
     const raw = await callGemini({
-      contents: [{ parts: [{ text: classifyPrompt(text, ctx) }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 200, responseMimeType: 'application/json', responseSchema: CLASSIFY_SCHEMA, ...noThinking() },
+      contents: [{ parts: [{ text: turnPrompt(input) }] }],
+      generationConfig: { temperature: 0, maxOutputTokens: 800, responseMimeType: 'application/json', responseSchema: TURN_SCHEMA, ...noThinking() },
     });
-    return toClassification(raw);
-  }
-
-  /** Throws LlmUnavailableError when the AI is down, so the caller can hand off instead of re-asking forever. */
-  async extractDelivery(text: string, history?: string[]): Promise<DeliveryDetails> {
-    const raw = await callGemini({
-      contents: [{ parts: [{ text: deliveryPrompt(text, history) }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 200, responseMimeType: 'application/json', responseSchema: DELIVERY_SCHEMA, ...noThinking() },
-    });
-    return toDelivery(raw); // unparseable → every field null → ask again
+    return toTurnRead(raw);
   }
 
   async compose(spec: ComposedSpec, ctx: ComposeContext): Promise<string> {

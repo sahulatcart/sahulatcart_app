@@ -79,11 +79,18 @@ describe('thinking settings per Claude model', () => {
 });
 
 describe('the request Claude gets', () => {
-  it('classify asks the configured model for JSON matching the schema, with thinking off and no temperature', async () => {
-    stub(() => message('{"intent":"make_offer","productQuery":"T-Shirt","quantity":2,"offerRupees":3000,"offerScope":"total","language":"roman_urdu"}'));
-    const cls = await client().classify('2 shirts 3000 me de do', { productNames: ['T-Shirt'] });
+  const turn = { text: '2 shirts 3000 me de do', businessName: 'Test Shop', facts: 'Products:\n- T-Shirt', situation: 'A new chat. Nothing is in progress.' };
+  const TURN_JSON = '{"reply":"","kind":"shopping","productQuery":"T-Shirt","quantity":2,"shop":"offer","offerRupees":3000,"offerScope":"total","delivery":{"name":null,"address":"House 5","area":"Gulberg","city":"Lahore","phone":null},"payment":null,"answer":null,"orderRequest":null,"needsHuman":false,"needsMerchant":false}';
 
-    expect(cls).toEqual({ intent: 'make_offer', productQuery: 'T-Shirt', quantity: 2, offerPaisa: 300000, offerScope: 'total', language: 'roman_urdu' });
+  it('the turn read asks the configured model for JSON matching the schema, with thinking off and no temperature', async () => {
+    stub(() => message(TURN_JSON));
+    const read = await client().readTurn(turn);
+
+    expect(read).toEqual({
+      reply: '', kind: 'shopping', productQuery: 'T-Shirt', quantity: 2, shop: 'offer', offerPaisa: 300000, offerScope: 'total',
+      delivery: { name: null, address: 'House 5', area: 'Gulberg', city: 'Lahore', phone: null },
+      payment: null, answer: null, orderRequest: null, needsHuman: false, needsMerchant: false,
+    });
     expect(urls[0]).toContain('/v1/messages');
     const b = bodies[0]!;
     expect(b.model).toBe('claude-haiku-5-5');
@@ -93,22 +100,25 @@ describe('the request Claude gets', () => {
     expect(b.inference_geo).toBe('us'); // the privacy policy says this provider processes in the USA
     expect(b.output_config?.format?.type).toBe('json_schema');
     expect(JSON.stringify(b.messages)).toContain('2 shirts 3000 me de do');
+    expect(JSON.stringify(b.messages)).toContain('A new chat. Nothing is in progress.');
+  });
+
+  it('a turn read that is not JSON is "AI down", never a made-up "nothing was said"', async () => {
+    stub(() => message('Ji bilkul!'));
+    await expect(client().readTurn(turn)).rejects.toBeInstanceOf(LlmUnavailableError);
   });
 
   it('every object in a schema is closed and lists all its fields (the API refuses it otherwise)', async () => {
-    stub(() => message('{"name":"Ali","address":"House 5","area":"Gulberg","city":"Lahore","phone":null}'));
-    const d = await client().extractDelivery('Ali, House 5 Gulberg Lahore');
-    expect(d).toEqual({ name: 'Ali', address: 'House 5', area: 'Gulberg', city: 'Lahore', phone: null });
+    stub(() => message(TURN_JSON));
+    await client().readTurn(turn);
 
-    stub(() => message('{"intent":"greet","productQuery":null,"quantity":null,"offerRupees":null,"offerScope":null,"language":"roman_urdu"}'));
-    await client().classify('salam', { productNames: [] });
-
-    for (const b of bodies) {
-      const schema = b.output_config!.format!.schema as { properties: Record<string, unknown>; required: string[]; additionalProperties: boolean };
-      expect(schema.additionalProperties).toBe(false);
-      expect([...schema.required].sort()).toEqual(Object.keys(schema.properties).sort());
-      expect(JSON.stringify(schema)).not.toContain('nullable'); // Gemini's spelling, not JSON Schema
+    type Obj = { properties: Record<string, unknown>; required: string[]; additionalProperties: boolean };
+    const schema = bodies[0]!.output_config!.format!.schema as Obj;
+    for (const o of [schema, schema.properties.delivery as Obj]) { // the nested address object too
+      expect(o.additionalProperties).toBe(false);
+      expect([...o.required].sort()).toEqual(Object.keys(o.properties).sort());
     }
+    expect(JSON.stringify(schema)).not.toContain('nullable'); // Gemini's spelling, not JSON Schema
   });
 
   it('compose sends the same prompt the Gemini client does and returns the text', async () => {
@@ -143,7 +153,7 @@ describe('a failure becomes "AI down", never a broken reply', () => {
 
   it('a declined request (stop_reason refusal)', async () => {
     stub(() => message('', { content: [], stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'general_harms', explanation: null } }));
-    await down(client().classify('…', { productNames: [] }));
+    await down(client().readTurn({ text: '…', businessName: 'Test Shop', facts: '', situation: '' }));
   });
 
   it('an answer cut off at max_tokens is dropped, not sent to the buyer half-written', async () => {

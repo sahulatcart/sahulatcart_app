@@ -192,19 +192,25 @@ export default function OrderDetail() {
         <div className="modal-scrim" onClick={() => setShot(null)} role="dialog" aria-modal="true" aria-label="Payment screenshot">
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <button className="btn ghost icon-btn close" onClick={() => setShot(null)} aria-label="Close" autoFocus><X /></button>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={shot} alt="Payment screenshot sent by the buyer" style={{ display: 'block', maxWidth: '90vw', maxHeight: '86vh' }} />
+            {/\.pdf(\?|$)/i.test(shot) ? (
+              // A bank app's receipt sent as a PDF: a picture tag cannot show it.
+              <a className="btn" href={shot} target="_blank" rel="noopener noreferrer"><ImageIcon aria-hidden /> Open the PDF receipt</a>
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={shot} alt="Payment screenshot sent by the buyer" style={{ display: 'block', maxWidth: '90vw', maxHeight: '86vh' }} />
+            )}
           </div>
         </div>
       )}
       <ConfirmDialog open={ask === 'cancel'} onClose={() => setAsk(null)} onConfirm={() => { setAsk(null); act('cancel', undefined, 'Order cancelled'); }} title="Cancel this order?" confirmLabel="Cancel order" danger busy={busy}>
         <p className="m0">Its items go back into stock and the buyer is told on WhatsApp.</p>
       </ConfirmDialog>
-      <ConfirmDialog open={ask === 'reject'} onClose={() => setAsk(null)} onConfirm={() => { setAsk(null); act('payment/reject', { reason: reason.trim() || 'screenshot not valid' }, 'Payment rejected'); }} title="Reject this payment?" confirmLabel="Reject payment" danger busy={busy}>
+      <ConfirmDialog open={ask === 'reject'} onClose={() => setAsk(null)} onConfirm={() => { setAsk(null); act('payment/reject', { reason: reason.trim() }, 'Payment rejected'); }} title="Reject this payment?" confirmLabel="Reject payment" danger busy={busy}>
         <p>The buyer is asked for a valid screenshot. The order stays open.</p>
         <div className="field mb-0">
-          <label htmlFor="reject-reason">Reason (optional)</label>
-          <input id="reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="screenshot not valid" />
+          <label htmlFor="reject-reason">Reason for the buyer (optional)</label>
+          <input id="reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="amount kam hai" maxLength={200} />
+          <div className="hint mt-1">The buyer reads this on WhatsApp exactly as you type it. Leave it empty to only ask for a valid screenshot.</div>
         </div>
       </ConfirmDialog>
     </AppShell>

@@ -3,7 +3,7 @@
  * `gemini-3.5-flash` (served as 3.6-flash) took 19-98 s per call, and two calls per reply kept a
  * buyer waiting 50 s+; newer flash models answered 503 "high demand" after 80-95 s, which the
  * retries would have repeated. Past the deadline the caller's "AI down" path runs: compose ships
- * the template, classify hands off.
+ * the template, and a failed read of the buyer's message hands the chat over.
  */
 export interface CallLimits {
   retries?: number;

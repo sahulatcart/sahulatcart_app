@@ -32,11 +32,11 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
         ? { provider: 'anthropic', model: cfg.ANTHROPIC_MODEL, keyPresent: !!cfg.ANTHROPIC_API_KEY, voiceKeyPresent: !!cfg.GEMINI_API_KEY }
         : { provider: cfg.LLM_PROVIDER, model: cfg.GEMINI_MODEL, keyPresent: !!cfg.GEMINI_API_KEY };
       try {
-        const c = await getLlmClient().classify('test kitna', { productNames: [] });
-        llm.classify = 'ok';
-        llm.intent = c.intent;
+        const r = await getLlmClient().readTurn({ text: 'salam', businessName: 'Health check', facts: '', situation: 'A new chat. Nothing is in progress.' });
+        llm.read = 'ok';
+        llm.kind = r.kind;
       } catch (e) {
-        llm.classify = 'fail';
+        llm.read = 'fail';
         llm.error = e instanceof Error ? e.message : String(e);
       }
     }

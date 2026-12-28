@@ -169,11 +169,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       if (r.ok) return reply.send(r);
       return reply.code(r.status).send({ error: { code: r.status === 404 ? 'NOT_FOUND' : 'CONFLICT', message: r.message } });
     };
-  const reason = (b: { reason?: string }, fallback: string) => b.reason?.trim().slice(0, 200) || fallback; // sent to the buyer
+  // The buyer reads a reason word for word, so none is made up here: empty stays empty.
+  const reason = (b: { reason?: string }) => (typeof b.reason === 'string' ? b.reason.trim().slice(0, 200) : '');
   app.post('/api/v1/admin/orders/:id/payment/verify', orderAction(true, (a, id) => verifyPayment(db, a, id)));
-  app.post('/api/v1/admin/orders/:id/payment/reject', orderAction(true, (a, id, b) => rejectPayment(db, a, id, reason(b, 'not verified'))));
+  app.post('/api/v1/admin/orders/:id/payment/reject', orderAction(true, (a, id, b) => rejectPayment(db, a, id, reason(b))));
   app.post('/api/v1/admin/orders/:id/payment/cod-collected', orderAction(false, (a, id) => markCodCollected(db, a, id)));
-  app.post('/api/v1/admin/orders/:id/cancel', orderAction(true, (a, id, b) => cancelOrder(db, a, id, reason(b, 'shop ne cancel kiya'))));
+  app.post('/api/v1/admin/orders/:id/cancel', orderAction(true, (a, id, b) => cancelOrder(db, a, id, reason(b))));
 
   // ── Inbox / Conversations ──
   app.get('/api/v1/admin/conversations', async (req, reply) => {
@@ -208,7 +209,11 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const c = await db.from('conversations').select('context, merchant_id').eq('id', id).single();
     if (c.data?.merchant_id !== req.merchantCtx!.merchantId) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'not found' } });
     const context = (c.data?.context ?? {}) as Record<string, unknown>;
-    const resume = (context.resume_state as string) ?? 'greeting';
+    // A chat handed back is the bot's to answer, so it never resumes at `greeting`: on a number that
+    // is also on the WhatsApp Business app that state means "a new contact, answer only about buying",
+    // and a buyer the merchant served by hand would be met with silence.
+    const saved = context.resume_state as string | undefined;
+    const resume = saved && saved !== 'greeting' ? saved : 'browsing';
     delete context.resume_state;
     await db.from('conversations').update({ status: 'bot_active', current_state: resume, context }).eq('id', id);
     return reply.send({ ok: true });

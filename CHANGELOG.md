@@ -2,6 +2,322 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-23 — The bot's replies redesigned: the model reads, the code decides; all 19 audit cases fixed (not deployed)
+
+The owner, after the audit below: "Fix all 19 cases, but don't patch them one by one. Redesign the
+reply logic: instead of a one-word intent label driving fixed replies, have Claude read the full
+conversation, cart, order state and shop rules and write the reply itself. Keep hard code checks
+around anything that places, changes or cancels an order or changes a price: those happen only
+after the buyer explicitly confirms a read-back of items, total and payment method. A question
+asked mid-checkout gets answered, then the flow resumes. Start with the five wrong-order cases,
+add each of the 19 as a test, and don't deploy until all pass."
+
+**What it is now** (spec 05 §2 is rewritten and normative; CLAUDE.md "Conversation orchestrator").
+- One model call per message, `readTurn`. The model gets the shop's facts (merchant text, **no
+  product prices**), the code's own account of the chat (product and price on the table, cart, the
+  buyer's order, the one thing the bot is waiting for) and the last 12 lines. It returns what the
+  message is (a price question, an offer, delivery details, a payment *choice*, a yes or no, a
+  request about an order, a problem) and, for a question or small talk, its own reply.
+- The code decides. A price comes only from the engine, and the engine is asked only when the
+  buyer asks a price, makes an offer or agrees: a question no longer moves it (case 5).
+- An order is placed, moved to COD or cancelled only in `confirmPending()`, on a yes to the exact
+  thing the bot read back: a tap on that message's button (the id carries the order), a
+  whole-message "haan" / "g" / "ok", the method's name as the whole message, or the model's "yes"
+  when the message is short and holds no question, negation or "lekin". What is placed must be the
+  draft that was read back, at the same total.
+- A question mid-checkout is answered and the step is asked again in the same message. While
+  haggling the price is restated, so an "ok" answers a line that names it (case 15).
+- The model's reply is dropped if it states a number the shop never gave or claims an order
+  action; "malik se confirm kar ke batata hoon" now notifies the merchant (case 7).
+- `classify` and `extractDelivery` are gone from both providers, with eight reply kinds nothing
+  sent any more. `/readyz?llm=1` reports `read` / `kind` instead of `classify` / `intent`.
+
+**The 19 cases**, each a test in `orchestrator.cases.test.ts` under its number:
+
+| # | Before | Now |
+|---|---|---|
+| 1 | "delivery par kitne paise?" at the payment question confirmed a COD order | answered, payment asked again, nothing placed |
+| 2 | the same words switched a bank order to COD | answered; a real "COD kar dein" is asked back first |
+| 3 | "COD nahi chahiye, bank transfer karunga" cancelled the order | read back with Bank Transfer |
+| 4 | "ok" after the add-on suggestion bought the add-on | thanks; "haan cap bhi bhej dein" gets its own read-back |
+| 5 | a question after a quote dropped the price to Rs 720 | answered; the price stays Rs 800 |
+| 6 | asked for the screenshot again after it arrived | "Screenshot mil chuka hai, verify kar ke confirm karte hain" |
+| 7 | "malik se confirm kar ke batata hoon" told nobody | unread count and a `bot_needs_help` notification |
+| 8 | "order cancel kar do" / "address change" after an order got "kaunsa product chahiye?" | cancel is asked back and done on a yes; a change goes to the merchant |
+| 9 | "abhi tak nahi mila" got the status line again | handed to the merchant |
+| 10 | an order that could not be placed got "kaunsa product chahiye?" | an apology, and the merchant gets the chat with what was agreed |
+| 11 | a PDF receipt was refused | a PDF counts; another file type gets one line |
+| 12 | a checkout step never timed out | an unplaced checkout idle 24 h is dropped; a question at the address step is answered; a pin gets "likh kar bhej dein" |
+| 13 | "bas karo" mid-haggle opted the buyer out for good | only the STOP words opt out; the price is restated |
+| 14 | "cash on delivery hai?" before any product got "kaunsa product chahiye?" | answered from the shop's facts |
+| 15 | a question mid-haggle, then "ok", closed at a price the last line did not name | the answer restates the price, then "ok" closes at it |
+| 16 | the dispatch notice pasted the estimate box as typed ("3.") | `etaLine()`: a bare number or range becomes "3 din mein pohanch jaye ga."; any other wording gets a "Delivery:" label |
+| 17 | an empty reject reason sent the English "screenshot not valid" | no reason, no parenthetical (`rejection_reason` null); the box is labelled "Reason for the buyer (optional)" |
+| 18 | "voice note wazeh nahi thi" for our own transcription limit | "ye voice note hum sun nahi sake, likh kar bhej dein" |
+| 19 | "screenshot mil gaya" when nothing was stored | said only after the file is stored and the claim recorded; else "dobara bhej dein", or the merchant gets the chat |
+
+**How it was built, and what went wrong on the way.**
+- *Tests first, against the old logic.* The five wrong-order cases went in as 15 tests before any
+  rewrite: 14 failed, which is the audit confirmed in the suite's own terms. The one that passed
+  was the control ("a real COD kar dein still works").
+- *The flow suite was rewritten, not patched* (146 tests on the shared harness): every old test
+  scripted an intent label, and there are none now. The old file's behaviours were carried over one
+  by one; `h.classifyCalls` became `h.reads`.
+- *A bug only the harness change found.* The harness used to hand the orchestrator a message
+  without storing it; the webhook stores it first. Once the harness did the same, "thank only
+  once" failed: `thankBuyer()` compared the chat's last line with the thank-you, and the buyer's
+  own unanswered "ok" now sat in between, so a later "shukriya" got a second one. Production has
+  always stored the message, so this was live. It now compares the bot's last line.
+- *`webhook.route.test.ts` has its own model mock*, separate from the flow mocks. Removing
+  `classify` broke three tests there and nothing in the flow suite said why.
+- *The tests script what the model reads, so they cannot show what it returns.* That took a
+  measurement on the live model (`claude-haiku-5-5`, the production model): a temporary test file
+  dumped the exact input for each buyer message, a script outside the suite asked the model three
+  times each, and the answers were replayed through the real orchestrator over the fake database
+  and graded. **First run: 132 reads, 6 wrong outcomes, in three messages. None touched an order.**
+  1. "COD kar dein" on a bank order waiting for payment, 3 of 3: the model returned a payment
+     choice **and** `orderRequest: change`, and the change branch ran first, so the chat was handed
+     over instead of "COD par kar doon?". The switch question now comes before the hand-over, and
+     the prompt says a payment choice is not a change.
+  2. "bas karo" while haggling, 2 of 3: read as an offer, so the engine conceded Rs 720 → Rs 672 to
+     a buyer who asked for nothing. The audit's fix for case 13 (no opt-out) held in all three and
+     would have passed a test written for it. The prompt now says words that end the bargaining
+     are not an offer.
+  3. "acha jee parcel aa gaya hai", 1 of 3: read as thanks **and** a status question, so the buyer
+     got the status line. Thanks wins in code now.
+- *Reading the replies that were graded "ok" found four more*, all wording: the model wrote "price
+  ki tafseel system bata dega" (the prompt calls the code "the system", and the word leaked); told
+  a buyer "aap ko ab koi message nahi aayega" when only STOP does that; asked for the address in
+  its own words right above the bot's own ask; and set `needsMerchant` on plain bargaining, which
+  appended "malik se confirm kar ke batata hoon" to replies that had not deferred. Each is a
+  sentence in `turnPrompt()` now, pinned by `prompts.test.ts`, and the bot's address ask is left
+  off when the model's reply already asks.
+- **Second run, with seven more messages around the haggle: 153 reads, no failed call, median
+  1.4 s, slowest 2.0 s, 0 wrong outcomes.** `needsMerchant` was true in 17 of 153, each a real
+  deferral. The probe file is deleted; CLAUDE.md says how to rebuild it.
+
+**Decisions made here that the owner should know.**
+- Choosing the payment method on the read-back **is** the confirmation (a tap, or the method's
+  name as the whole message), so a sale is still four bot messages. A shop with one method gets
+  [Confirm] [Change karo]. A bank-only shop gets one message more than before: the read-back,
+  then the bank details.
+- Cancel always asks first, for an unplaced order too. A confirmed COD order, or a bank order not
+  yet paid, can now be cancelled by the buyer in chat after that yes; before, the bot did nothing.
+- Any other change to a placed order, and a new address sent after it, goes to the merchant. The
+  bot never edits a placed order.
+- A bare "ok" after the add-on suggestion is thanks. The add-on sells only when the buyer names it.
+- An unplaced checkout left for 24 hours is dropped.
+- The model can no longer opt a buyer out; it tells them to send STOP.
+- The deferral line lost "thodi dair mein jawab deta hoon": the bot cannot promise when.
+
+**Checks.** Backend suite 53 files, 757 tests, all passing (was 51 / 662). `npm run typecheck`,
+admin typecheck, `next lint` and the admin production build pass (`admin/.next` removed after).
+
+**Not done, not verified.**
+- Not deployed. Production still runs the old logic until the pull request merges (that deploys
+  the backend and the admin). Committed 2026-12-28 on branch `feat/model-reads-code-decides` as
+  one commit, which also carries the two entries below that were never committed: the "G received"
+  fix and the Business-app new-contact gate. The redesign is built on both, so they cannot go
+  separately.
+- How the branch was made, for the next time work sits on a merged branch: the folder was still
+  on `feat/wizard-website-prefill-sc-orders` (PR #68, merged), and main had since gained PR #69,
+  which touches three of the same files (this file, CLAUDE.md, the catalog page). A plain
+  `git switch` to main refuses that, and a stash is not allowed here. The working tree already
+  held all three of main's changes (checked: catalog page identical to main, the CLAUDE.md bullet
+  and the changelog entry present), so `git switch -c <new>` then `git reset origin/main`
+  (mixed, files untouched) put the branch on main with exactly our work as the diff. Without
+  that check the same two commands would silently revert whatever main had gained.
+- Not tried on a real WhatsApp number: the button ids, and a tap on an old message, are only
+  simulated.
+- Gemini's `readTurn` has unit tests but was not measured live; production runs Claude.
+- The measurement used one small catalog (two products, one delivery zone, a short knowledgebase).
+  A shop with a long knowledgebase or forty products is a different prompt.
+- Removing one item from an order of several is not supported in chat ("change karo" asks what to
+  change; a new quantity or product gets a new read-back).
+- Unchanged and still open from the audit's "looked at and dropped": stock tracked with an empty
+  count is not exercised by this suite, which never runs the SQL.
+
+## 2026-12-17 — Audit of the bot's fixed replies: 19 ways a wrong one goes out (fixed 2026-12-23, entry above)
+
+The owner, after the "G received" fix below: "check all the fixed replies and tell me what other
+errors can occur". Every fixed line in `orchestrator.ts`, `payment-service.ts`, `order-stages.ts`
+and `lib/jobs.ts` was read with the code that sends it. Each suspect was then replayed through the
+flow harness with a temporary probe file (deleted afterwards), and where the reply depends on the
+model's label, that label was measured on `claude-haiku-5-5`, four runs, history shaped like the
+chat. **Nothing below was fixed on this date.** "Replayed" means the harness produced that reply.
+
+**It places, changes or cancels an order the buyer did not ask for.**
+1. *Payment question, any text with "cash" or "delivery pe / par"* confirms a COD order:
+   "delivery par kitne paise lagenge?", "cash nahi hai abhi", "cash on delivery pe extra charges
+   hain?" each answered "Order SC-1001 confirm ✅". `COD_RE` is tested against the whole message and
+   a negation is only looked at when a bank word is there too. Replayed.
+2. *Waiting for the screenshot, the same words* switch the bank order to COD and confirm it:
+   "delivery pe kab tak aayega?", "maine cash jama karwa diya hai". Replayed.
+3. *"COD nahi chahiye, bank transfer karunga"* cancels the order: `CANCEL_RE` has "nahi chahiye"
+   and runs first. Replayed.
+4. *"ok" after the add-on suggestion* starts an order for the add-on ("Theek hai, Cap Rs 300
+   final"), and in a COD-only shop a second "ok" places it (SC-1002). The buyer's "ok" was most
+   likely for the confirmation above it. Live label for that "ok": accept 4 of 4. Replayed.
+5. *A discount nobody asked for.* After a plain quote of Rs 800, "cash on delivery hai?" (live:
+   choose_cod 4 of 4), an address (provide_address 4 of 4) or "COD available hai?" (out_of_scope
+   3 of 4) gets "Is se kam mushkil hai, Coffee Mug Rs 720 hi best hai", and an "ok" then closes at
+   720. Every intent the orchestrator has no branch for goes into the engine as `other` when a
+   product is active, and the engine's hold for `other` is `lastBotOffer ?? currentBotCounter`:
+   with no offer made yet, that is the first step down, not the list price. Replayed.
+
+**The buyer is left without help, and the merchant is not told.**
+6. *After the screenshot arrives*, any text ("bhej diya hai", "ok", "payment kar di") gets
+   "Amount transfer kar ke payment ka screenshot yahan bhej dein" again. Replayed.
+7. *"Ye main malik se confirm kar ke batata hoon"* (shop question with no knowledgebase entry,
+   product question with no facts, or the AI down for either) writes no notification and leaves
+   the chat with the bot. Nobody confirms anything. Replayed: zero notifications, unread 0.
+8. *After a placed order*, "order cancel kar do" (live: out_of_scope 4 of 4) and "address change
+   karna hai" (provide_address 4 of 4) get "Zara batayein kaunsa product chahiye?". The order
+   stays as it is and no notification is written. `CANCEL_RE` only runs in the checkout states.
+   Replayed.
+9. *"abhi tak nahi mila"* is ask_status to the model (6 of 6), so the buyer gets the status line
+   again and no one is told. The spec lists that sentence under complaint → handoff. Replayed.
+10. *The order cannot be placed* (no order number, or the reservation call fails): the buyer who
+    just chose a payment method gets "Zara batayein kaunsa product chahiye?", the draft is left,
+    the chat goes back to browsing, no notification. Replayed with a failing `next_order_number`.
+11. *A PDF receipt* instead of a screenshot (banking apps export one) gets "screenshot bhej dein";
+    nothing is recorded. Only `image` counts as proof. Replayed.
+12. *A checkout step never times out.* A buyer who left at the address step and writes "salam, cap
+    bhi hai?" days later gets "Aapka naam bhi bata dein taake delivery ho sake"; so does any
+    question at that step, and a location pin. At the payment step they get the payment question
+    again. Only cancel, "status" and asking for a person get out. Replayed.
+13. *"bas karo" mid-haggle* is stop to the model (4 of 4): the buyer is opted out and every later
+    message gets silence until they type "start". Replayed.
+14. *"cash on delivery hai?" before any product* gets "Zara batayein kaunsa product chahiye?"
+    (choose_cod 4 of 4). Replayed.
+15. *Mid-haggle, a question then "ok".* "delivery kitne din mein?" is answered and the chat stays
+    `negotiating`; the "ok" that follows closes the deal at the bot's last price. The morning's
+    comment says the bot's last line always names a price there. It does not. Replayed.
+
+**The wording itself.**
+16. *The dispatch notice pastes the "Delivery estimate" box as typed*: the owner's own message
+    read "Courier: tcs (12345678). 3." The box's placeholder is "2–3 din".
+17. *Reject and cancel reasons go to the buyer verbatim.* Left empty, the reject reason is the
+    English "screenshot not valid" inside a Roman Urdu sentence; anything the merchant types as a
+    note to themselves is sent too. The dialogs do not say so. Replayed for the default.
+18. *"Voice note wazeh nahi thi"* is what a buyer gets when transcription fails for any reason,
+    including our own limit of 20 a day on Gemini's free tier.
+19. *"Screenshot mil gaya, verify kar ke abhi confirm karte hain"* is sent even when the image
+    could not be downloaded or no payment row was found, so nothing was stored. Read, not replayed.
+
+**Looked at and dropped.** The engine's ASK reply (unreachable: the orchestrator always passes a
+quantity). A delivery-time question before ordering (the model says ask_shop_info, 4 of 4). "kuch
+nahi, bas dekh raha tha" (chitchat, 4 of 4). A second tap on the COD button gets "kaunsa product
+chahiye?" in the harness, but whether WhatsApp lets a buyer tap twice was not checked. Stock
+tracked with an empty count: the fake DB lets it sell, CLAUDE.md says the SQL does not, and this
+suite never runs the SQL, so no finding either way.
+
+**The hassle.** The model's labels decided more of these than the code did, and guessing them was
+wrong half the time: "order karun to kab tak aayega?" looked like a certain ask_status and is not;
+"order cancel kar do" looked like reject and is out_of_scope. Measure the label before writing
+the finding. The probe file has to sit in `backend/src/orchestrator/` (the harness's imports are
+relative): `head -107` of the flow test, then the probes, run, delete.
+
+## 2026-12-17 — Fix: "G received" after a dispatched order got "kaunsa product chahiye?" (not deployed; committed 2026-12-28 with the redesign)
+
+**What the owner saw.** A COD order (SK-1001) was placed at 10:42 and marked dispatched from the
+portal at 12:23, so the buyer got "Aap ka order SK-1001 bhej diya gaya hai. Courier: tcs
+(12345678). 3." The buyer answered "G received" and the bot said "Zara batayein kaunsa product
+chahiye?".
+
+**Cause.** After a finished order the chat's context is dropped on purpose, so the next message
+starts a new shopping session. A message that names no product then has only three ways out: the
+model calls it a greeting or small talk, the model calls it an order question, or it falls into the
+shopping catch-all, which is that line. "G received" is none of the things the classify prompt had
+an example for, and the model had no steady label for it. Six runs each on `claude-haiku-5-5`,
+history shaped like the chat, with the prompt as it was live at 12:24:
+
+| Message | What the model said |
+|---|---|
+| "G received" | claim_paid 5, accept 1 |
+| "g received." | accept 6 |
+| "Received" | out_of_scope 6 |
+| "G mil gaya" | accept 6 |
+| "G", "ji" | accept (greet before the morning's change) |
+
+An accept or an out_of_scope with no product is the catch-all. Which of them the live call returned
+is not known: the orchestrator does not log the intent. Part of this is the morning's fix: the
+ji / jee / g sentence moved "G mil gaya" from chitchat 8 of 8 to accept 8 of 8, because the model
+applied "g means yes" to a message that starts with G.
+
+The test written for this found a worse path. With an add-on suggested after the confirmation
+("Sath mein Cap bhi le lein?"), the chat is in `browsing` with the add-on active, and "G received"
+read as accept answered "Theek hai, Cap Rs 300 final": it bought the add-on.
+
+**The fix, in two parts.**
+
+1. *In code* (`orchestrator.ts`): a message that only says it arrived or thanks (`isThanks()`:
+   "G received", "mil gaya", "shukriya bhai", "ok thanks 🙏", whole message, emoji ignored) gets
+   one fixed line, "Shukriya! 😊 Kuch aur chahiye ho to zaroor batayein.", with no AI call. After a
+   finished order a bare yes ("G", "ok", "theek hai") gets the same line, since nothing is on the
+   table for it to accept. For wording the rule does not know ("acha jee parcel aa gaya"), a
+   finished order plus an accept or chitchat with no product also ends there instead of in the
+   catch-all (text only, and never for out_of_scope: see the hassle). `thankBuyer()` sends it once: if the bot's last line is already the
+   thank-you, a further "ok" gets nothing, because every reply is one of the month's messages. The
+   chat stays where it was, except after the add-on suggestion, where it goes to `completed` with
+   an empty context so a later "ok" cannot find the add-on still open.
+   It does not run while haggling (there "theek hai shukriya" may be the yes, and the classifier
+   reads it) and not for a new contact on a Business-app number (their thanks is the merchant's).
+2. *In the classify prompt* (`prompts.ts`): thanks, or saying the order or a message arrived, is
+   chitchat, not accept and not claim_paid; while a price is being discussed a yes with thanks is
+   still accept.
+
+**Measured after, same model, six runs each.** After the dispatch notice: "G received",
+"g received.", "Received", "G mil gaya", "acha jee parcel aa gaya", "shukriya", "ok thanks" all
+chitchat 6 of 6. Unmoved: "payment kar di" claim_paid, "kab tak aayega" ask_status, "salam" greet,
+"theek hai shukriya" accept. Mid-haggle: "theek hai shukriya" accept 6 of 6, "G" accept, "shukriya"
+and "ok shukriya" chitchat as before. The morning's rows (G, ji, ok, theek hai, G bhai after a
+counter-offer, a quote, an add-on suggestion and with no history) are accept 4 of 4 each.
+
+**What behaves differently now.**
+- Small talk straight after a finished order gets the fixed thank-you and the chat stays
+  `completed`. Before, it got an AI-phrased small-talk line and moved to `browsing`.
+- "ok thanks" mid-haggle is now small talk 6 of 6. With the old prompt it was a coin flip (accept 3,
+  chitchat 3). The deal stays open and a "G" still closes it.
+
+**Tests.** 22 new flow tests replay the chat (place the order, dispatch it with courier "tcs",
+tracking 12345678, note "3", then twelve wordings of the acknowledgment), plus the fallback for
+unknown wording, thanks once, the add-on case, thanks while still shopping, that a cancel request
+or a photo is never thanked, and that a status question, a complaint, a new product, a greeting
+and "received, ek aur mug bhej dein" are all answered as before. One new prompt test. Backend
+suite: 51 files, 662 tests, exit 0. Typecheck exit 0.
+
+**Not deployed, and not retried from WhatsApp.** The live bot still answers "G received" the old way.
+
+**The hassle.**
+- The first wording of the prompt sentence fixed every target row and broke one that was not being
+  watched: mid-haggle, "theek hai shukriya" fell from accept 6 of 6 to 3 of 6. A second wording
+  ("... as the answer to a price ("theek hai shukriya", "ok thanks") is still accept") restored it
+  and turned "ok thanks" after the dispatch notice into accept 6 of 6. The third is the one kept.
+  After any change to this prompt, measure the rows that must not move, in each chat shape
+  (haggling, after a quote, after an order), not only the row being fixed.
+- The morning's fix was measured in four chat shapes and none of them was "after an order". That
+  is the shape it changed for the worse.
+- The first version of the fallback also thanked an out_of_scope after a finished order, because
+  "Received" had come back out_of_scope. The audit below then measured what else the model calls
+  out_of_scope there: "order cancel kar do", "mujhe order cancel karna hai" and a captionless photo,
+  4 of 4 each. The bot would have answered a cancel request with "Shukriya!". Taken out the same
+  afternoon, before anything was committed. out_of_scope is the model's "I can't place this", so
+  never hang a friendly reply on it.
+- Two invisible characters went into `EMOJI_RE` as raw bytes, not as the `️‍` escapes
+  that were typed: the edit tool decoded them. It worked, and nobody could have read it. Check a
+  regex with `xxd` when it holds anything outside ASCII.
+- The intent the classifier returns is logged nowhere, so the live call could not be read back from
+  Railway. One info line per turn (intent only, no text) would have settled the cause in a minute.
+  Not added here.
+- The measuring scripts live in the session scratchpad and will not outlast it. To rebuild one: import
+  `callClaude` from `llm/anthropic.ts`, `classifyPrompt` and `toClassification`, pass a history
+  array shaped like `recentHistory()` (without the message being answered), and run it with
+  `tsx --env-file=../.env` from `backend/`. It calls only Anthropic, never the database or WhatsApp.
+  To compare wordings, strip the sentence from the prompt string with a regex and tally both.
+- Another session has uncommitted edits in `orchestrator.ts`, its flow test, this file and
+  `CLAUDE.md`. These changes sit beside them in the same files: stage by hunk.
+
 ## 2026-12-17 — "Sync from Meta" can work for no shop today: button switched off, code kept
 
 **What changed.** The owner, after the diagnosis below: "just remove the button right now but don't
@@ -13,6 +329,16 @@ Meta grants `catalog_management` and a real sync has been tried. A flag and not 
 because a handler nobody calls is the next tidy-up's first target. Checked on a test copy with the
 mock: the page head shows "Import CSV" and "CSV template" only, and the page no longer says "Meta".
 Typecheck, lint and the build (24/24 pages) pass.
+
+**Live since 12:32 PKT** (PR #69, merged 12:29 after CI passed; this paragraph was added after the
+merge and is not in that commit). Admin deploy `64a7c3e1` SUCCESS, backend SKIPPED as it should be.
+Checked on the live portal: the `/catalog` page script changed name and holds "Sync from Meta" 0
+times (1 before), "Import CSV" still 1. The minifier drops the dead branch, so the words are gone
+from the bundle while the source keeps them: an empty bundle is not proof the code was deleted.
+The commit was made in its own worktree off `origin/main`, because the shared folder held another
+session's uncommitted work. A worktree with only the root `node_modules` linked fails the backend
+build with "Cannot find module '@fastify/helmet'": that package sits in `backend/node_modules`,
+so link `backend/node_modules/@fastify` as well.
 
 The owner: "why is the meta sync button not working". The button reaches the backend and the
 backend answers 200. Meta is what comes back empty, and for today's shops it always will.
@@ -73,7 +399,115 @@ backend answers 200. Meta is what comes back empty, and for today's shops it alw
     pasted list would cover Business app shops. Nothing built. The owner then chose to switch the
     button off for now (top of this entry).
 
-## 2026-12-17 — The day's six changes go out as one PR (branch `feat/wizard-website-prefill-sc-orders`)
+## 2026-12-17 — Business-app numbers: the bot stays out of personal chats (not deployed; committed 2026-12-28 with the redesign)
+
+**The owner's question**: a shop number that is also on the merchant's WhatsApp Business app gets
+their friends and family too. How do we keep those chats from using the 1,000 free messages?
+
+- **What counts.** Only what the bot sends. `FREE_QUOTA` is compared with `outbound_count`
+  (`lib/usage.ts`); inbound is counted beside it and never charged, and a reply typed in the app
+  never reaches the meter (`handleEcho()`). So the job was never "sort the messages", it was "the
+  bot must not answer personal contacts". Before this, a friend's "hi" got the shop greeting and
+  hours, their small talk got "Ji bilkul! Batayein kaise madad karoon?", and each was one message
+  and one AI call, until the merchant replied from the phone and the chat went to takeover.
+- **Three ways were put to the owner.** (1) A "Personal" mark per contact, set by the merchant.
+  (2) The bot answers a new contact only when the message is about buying. (3) Take the numbers of
+  the merchant's existing chats at connect and treat them all as personal, which reverses "we do
+  not take the merchant's contacts or old chats" and was never checked against Meta's history
+  payload. **The owner chose 2**, and asked that the reply to a greeting be generic: some people
+  open with salam and some with "hi", so no "Assalam-o-Alaikum" and no "Walaikum Assalam".
+- **What was built** (spec 05 §3a.1; `runTurn()` in the orchestrator). On a number with
+  `on_business_app`, while a chat is still in `greeting`:
+  - a buying intent, any message that names a catalog product, or a cart sent from the WhatsApp
+    catalog is answered as before, and the chat moves to `browsing`;
+  - a bare greeting gets "Ji! Kaise madad kar sakta hoon?", fixed text with no AI wording call, at
+    most once in 24 hours, and never the merchant's own greeting or the hours;
+  - a voice note that could not be read gets the usual "likh kar bhej dein" line, also once a day;
+  - small talk, off-topic, a bare yes or no, a photo or sticker with no text, and an order question
+    or payment claim get no reply. The message is stored and the chat shows as unread;
+  - STOP, a request for a person, a complaint and "AI down" behave as before.
+  Hand back and "start" now resume a chat at `browsing`, never `greeting`, on every number.
+  The portal's connect card now says this in one sentence, so a silent bot does not look broken.
+- **No database change.** `resolveTenant()` reads `on_business_app` (migration 0022, already live)
+  and passes it to the orchestrator as `ctx.onBusinessApp`.
+
+The hassle:
+- **Where to remember "the bot has started with this contact".** First idea: a flag in the chat's
+  `context`. It would not have survived: the replies to a shop question and to "order status" are
+  sent with `updateState = false` and write nothing back, so the buyer who opened with "delivery
+  kitne din mein?" would have been a new contact again on the next message and had "acha theek"
+  met with silence. Second idea: a column on `customers`, which needs a migration applied by hand
+  before the deploy. What shipped needs neither: a new contact **is** a chat in `greeting`, and
+  the gate saves `browsing` itself the moment it lets a message through. A flow test pins it
+  (shop question, then small talk, both answered).
+- **"Once" could not mean once ever.** The approved design said a greeting gets the plain line
+  once and a second greeting gets nothing. Kept literally, a buyer who said "salam", got the line,
+  left, and came back the next week with "salam" would be ignored for good. It is once in 24
+  hours (`context.greetedAt`). A friend the merchant never answers costs at most one message a day.
+- **The two hand-over rules ran before the AI read the message.** Past the free 1,000 with "hand
+  off", or over the plan limit, every new chat got "team se connect" before classification, so a
+  friend's "kal milte hain?" would have been sent that line. The gate has to classify first, so
+  the classify call moved into a closure the gate and the old spot share; the gate's reading is
+  reused, never asked for twice. Proved by breaking it: with the reuse removed the test reads 2
+  calls where it expects 1.
+- **Asking for the owner at the first message.** `handoff()` used to be given the state as loaded,
+  `greeting`, so after "Hand back" that customer would have been a new contact again. It is given
+  the turn's state now (`browsing` once the gate has passed). For every other chat the two values
+  were already the same.
+- **The first version silenced real buyers, and the tests were green.** An independent review of
+  the diff found three ways, all confirmed in the code:
+  1. *Hand back put the chat back to `greeting`.* The merchant answers a buyer from the phone
+     before the bot has started (takeover saves `resume_state: 'greeting'`), sells by hand, presses
+     "Hand back", and the buyer's "theek hai bhej do" or "COD" is then a new contact's bare yes:
+     silence. On a Business-app number that is the ordinary way to work, not a corner. The release
+     route now resumes at `browsing` when the saved state is missing or `greeting`, and the "start"
+     re-opt-in does the same. `greeting` only means "new" if nothing else can produce it.
+  2. *An unreadable voice note was silence.* The webhook turns every transcription failure into
+     "no text" (the 20-a-day free tier, the shop's AI cap, a failed download), so "our side is
+     down" looked like "nothing was said", and buyers do open with voice notes. A new contact now
+     gets the "likh kar bhej dein" line once a day.
+  3. *A catalog cart was silence.* It arrives as type `order` with no text and fell into the
+     "nothing to read" rule, on exactly the numbers most likely to have a WhatsApp catalog.
+  The same review pointed at "paise bhej diye": a friend's message read as `claim_paid` got "Aapka
+  koi order abhi record mein nahi mila" and became a buyer. Followed through, the same line goes
+  to a customer the merchant served by hand who asks where their order is, and it is wrong for
+  them too: the bot has never taken an order from a new contact. Order questions and payment
+  claims from a new contact are now quiet. **This departs from the design the owner approved**,
+  which listed order status among the things the bot answers; it is in the summary given to him.
+- **A test that could not fail.** The route test for "the flag reaches the bot" passed with the
+  column missing from `resolveTenant()`'s select, because `FakeDb` returns whole rows whatever the
+  select names. `webhook.test.ts`'s stub now hands back only the columns asked for, as PostgREST
+  does, and the test was seen failing with the column taken out.
+- **The checkout moved under this session.** At the start the day's earlier work sat uncommitted
+  on `main`. By the time the design was approved another session had committed it to
+  `feat/wizard-website-prefill-sc-orders` (PR #68, open) in this same folder. These edits sit
+  uncommitted on top of that branch and belong in a PR of their own.
+
+Left out on purpose, and what that costs:
+- **No "Personal" mark.** One message misread as buying ("wo shirt kitne ki li thi?") makes a
+  friend a buyer, and the bot then answers their small talk until the merchant replies from the
+  phone. A friend who asks for the merchant by name ("Fazal se baat karao") still gets the
+  hand-over line, as any `human_request` does. A bare "ji" from a real buyer as a first message is
+  now silence, where it used to get "Zara batayein kaunsa product chahiye?".
+- **Every message from a new contact still costs one AI call** (ours, not Meta's) and counts
+  toward the shop's daily cap. A message with no text costs none.
+- **Personal chats still count in the plan's conversations** (`conversationsThisMonth()` counts
+  chats touched this month) and are still stored and shown in the inbox.
+- **A shop in hand-over mode pays for one more message per buyer who opens with a greeting**: the
+  plain line, then the hand-over line on their next message.
+- Ad and product-link detection (Meta's `referral`), and a "not sure if customer" label in the inbox.
+
+Tests: `orchestrator.flow.test.ts` +24, `admin.test.ts` +2 (Hand back), `webhook.test.ts` +1 and
+`webhook.route.test.ts` +1 (a signed payload for a Business-app number through the real route).
+Red first, twice: 12 failed with the old replies before the gate existed (the shop greeting, "Ji
+bilkul!", "Zara batayein…", the voice-note line, "team se connect"), and 7 more failed after the
+review, before its fixes. 51 files, 639 tests; both typechecks and `next lint` clean. `next build`
+for the admin was not run (one sentence of copy changed in `WhatsAppConnect.tsx`, and a build
+breaks a running dev server); run it before this is pushed.
+
+Not tried from WhatsApp, and the Business-app path itself is still unproven on a real number.
+
+## 2026-12-17 — The day's six changes go out as one PR (#68, live since 11:41 PKT)
 
 The six entries below, plus the 2026-11-26 SEO plan, had piled up uncommitted on `main`, written by
 several sessions in the same checkout. They are committed together because they share files
@@ -89,8 +523,14 @@ them by hunk was more risk than it saved.
   repo links to them. They stay untracked in the owner's checkout.
 - **Deploy order is not a concern:** migration 0023 is already live, and nothing else needs one
   (the website link lives in `merchants.settings`).
+- **Live.** Merged 11:38 PKT (`834a7f5`). All three Railway deploys SUCCESS by 11:41; backend
+  `/healthz` uptime 120 s and `/readyz` 200; the live admin stylesheet carries `.wizard h2:focus`,
+  a rule only this PR has. Nothing tried from WhatsApp yet.
+- **Work that started after the commit is not in it.** Another session's business-app change
+  (entry above) was being written in the same checkout, on this branch, as it merged. It needs its
+  own branch off the updated `main`.
 
-## 2026-12-17 — Fix: "G" (ji) to the bot's last price got a second salaam, not the deal (not deployed)
+## 2026-12-17 — Fix: "G" (ji) to the bot's last price got a second salaam, not the deal (live since 11:41 PKT, PR #68)
 
 The owner's report, from a live chat with Lucky Retail: the bot said "Rs 640 mein de deta hoon...
 Bolen, pakka karein?", the buyer answered "G", and the bot replied with the shop greeting and the
@@ -126,7 +566,7 @@ opening hours.
   still go to the classifier), `prompts.test.ts` +1. Red first: the nine spellings failed with the
   greeting text, the live symptom exactly. 51 files, 611 tests; typecheck clean.
 
-Not deployed, and not retried from WhatsApp.
+Live since 11:41 PKT (PR #68); not yet retried from WhatsApp.
 
 The hassle:
 - **The scripts that asked the live model were in the session scratchpad and are gone.** To write
@@ -144,7 +584,7 @@ The hassle:
   `orchestrator.ts` and the flow test while this was written. Both sets of edits sit uncommitted in
   the working tree; whoever commits first should stage by hunk.
 
-## 2026-12-17 — Meta's popup asks every shop for a website: fill it in for them (not deployed)
+## 2026-12-17 — Meta's popup asks every shop for a website: fill it in for them (live since 11:41 PKT, PR #68)
 
 **The owner's question**: when a merchant connects WhatsApp, Meta's popup asks for the shop's
 website, and many shops have none. Can it be optional?
@@ -212,7 +652,7 @@ with name, email, link, `PK` and `UTC+05:00`.
   whatever the select names, so every test passed. Fixed before it ran against Postgres; the five
   columns were checked against migration 0001 by hand for the same reason.
 
-## 2026-12-17 — Setup wizard: every step now turns green by itself (not deployed)
+## 2026-12-17 — Setup wizard: every step now turns green by itself (live since 11:41 PKT, PR #68)
 
 The owner again, on the live site: "after completing a step I have to refresh the page, they are not
 going green by its own". Live does not have the wizard fix below yet, and there the two steps that
@@ -257,7 +697,7 @@ The hassle, again from two sessions in one checkout:
 - The first dev start in a new folder sits for a while on Google Fonts timeouts
   (`AbortError … fetch-font-file.js`); it falls back and serves. Not an error to chase.
 
-## 2026-12-17 — Fix: a "0" that stayed in number boxes while typing (not deployed)
+## 2026-12-17 — Fix: a "0" that stayed in number boxes while typing (live since 11:41 PKT, PR #68)
 
 The owner's report: in the delivery charges and in the discounts, the "0" should go away when
 something is typed, like the other grey placeholders. It was not a placeholder. It was a real zero.
@@ -298,7 +738,7 @@ import was written), marked "from an earlier page load"; the final code has the 
 that session's uncommitted website-field change and the wizard fix's `onChange` hunk side by side.
 Whoever commits first must stage only their own hunks.
 
-## 2026-12-17 — Order numbers: new ones read SC-, not SK- (not deployed; migration 0023 live since 2026-12-17)
+## 2026-12-17 — Order numbers: new ones read SC-, not SK- (live since 11:41 PKT, PR #68; migration 0023 since the morning)
 
 The owner's request: "change the ordernumbers from SK to SC". "SK" was left from the old name,
 Sahulatkaar; the product is Sahulatcart.
@@ -343,7 +783,7 @@ The hassle:
   the function and shows what comes back. The site demo changes ship with the next push that
   touches `site/`.
 
-## 2026-12-17 — Fix: the setup wizard never moved on to the next step (not deployed)
+## 2026-12-17 — Fix: the setup wizard never moved on to the next step (live since 11:41 PKT, PR #68)
 
 The owner's report: "when one step is completed it is not moving on to the next one automatically".
 
