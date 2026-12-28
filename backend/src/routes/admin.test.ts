@@ -114,6 +114,29 @@ describe('inbox shows the newest messages (P8, FR-P8.2)', () => {
   });
 });
 
+describe('hand back: a released chat is the bot’s to answer', () => {
+  const chat = (id: string) => fake.rows('conversations').find((c) => c.id === id)!;
+  const press = (id: string, what: 'takeover' | 'release') => app.inject({ method: 'POST', url: `/api/v1/admin/conversations/${id}/${what}`, headers: A });
+
+  it('taken over before the bot ever started, it comes back as browsing, never greeting', async () => {
+    // On a number that is also on the WhatsApp Business app, `greeting` means "a new contact: answer only
+    // about buying". A buyer the merchant served by hand and handed back must not be met with silence.
+    const id = fake.add('conversations', { merchant_id: 'MA', customer_id: 'cust-a', status: 'bot_active', current_state: 'greeting', unread_count: 0, context: {} }).id;
+    expect((await press(id, 'takeover')).statusCode).toBe(200);
+    expect(chat(id)).toMatchObject({ status: 'human_takeover', current_state: 'handoff' });
+    expect((await press(id, 'release')).statusCode).toBe(200);
+    expect(chat(id)).toMatchObject({ status: 'bot_active', current_state: 'browsing' });
+  });
+
+  it('taken over mid-sale, it comes back where it was, with its context', async () => {
+    const id = fake.add('conversations', { merchant_id: 'MA', customer_id: 'cust-a', status: 'bot_active', current_state: 'negotiating', unread_count: 0, context: { activeProductId: 'p-1' } }).id;
+    await press(id, 'takeover');
+    await press(id, 'release');
+    expect(chat(id)).toMatchObject({ status: 'bot_active', current_state: 'negotiating', context: { activeProductId: 'p-1' } });
+    expect(chat(id).context.resume_state).toBeUndefined();
+  });
+});
+
 describe('manager-only routes refuse staff (spec 09 §2.3)', () => {
   it.each([
     ['POST', '/api/v1/admin/products', { name: 'X', price: 100 }],

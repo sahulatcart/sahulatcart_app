@@ -203,8 +203,13 @@ export async function verifyPayment(db: SupabaseClient, a: Actor, orderId: strin
   return { ok: true };
 }
 
-/** Merchant rejects a claim → order stays awaiting_payment, buyer asked to resend (CD-18). */
+/**
+ * Merchant rejects a claim → order stays awaiting_payment, buyer asked to resend (CD-18).
+ * `reason` is the merchant's own words and the buyer reads them as typed; empty means none is
+ * given, and none is invented (the portal used to fill in "screenshot not valid", in English).
+ */
 export async function rejectPayment(db: SupabaseClient, a: Actor, orderId: string, reason: string): Promise<ActionResult> {
+  const why = reason.trim() || null;
   const r = await transition(db, a, orderId, {
     from: ['awaiting_payment'],
     match: { payment_status: 'claimed' },
@@ -214,10 +219,10 @@ export async function rejectPayment(db: SupabaseClient, a: Actor, orderId: strin
   if (!('order' in r)) return r;
   const now = new Date().toISOString();
   await Promise.all([
-    db.from('payments').update({ status: 'failed', rejection_reason: reason }).eq('order_id', orderId),
-    db.from('payment_claims').update({ status: 'rejected', rejection_reason: reason, decided_at: now, decided_by_user_id: a.memberId ?? null }).eq('order_id', orderId).eq('status', 'claimed'),
+    db.from('payments').update({ status: 'failed', rejection_reason: why }).eq('order_id', orderId),
+    db.from('payment_claims').update({ status: 'rejected', rejection_reason: why, decided_at: now, decided_by_user_id: a.memberId ?? null }).eq('order_id', orderId).eq('status', 'claimed'),
   ]);
-  await notifyBuyer(db, r.order, `Maazrat, payment verify nahi ho saka (${reason}). Baraye meharbani sahi screenshot dobara bhej dein.`, null, 'payment_update');
+  await notifyBuyer(db, r.order, `Maazrat, payment verify nahi ho saka${why ? ` (wajah: ${why})` : ''}. Baraye meharbani sahi screenshot dobara bhej dein.`, null, 'payment_update');
   await setCheckoutState(db, r.order, 'awaiting_payment_proof'); // accept a new screenshot
   return { ok: true };
 }
@@ -231,6 +236,7 @@ const CANCELLABLE = ['draft', 'pending_confirmation', 'confirmed', 'awaiting_pay
  * history row records the real previous status.
  */
 export async function cancelOrder(db: SupabaseClient, a: Actor, orderId: string, reason: string): Promise<ActionResult> {
+  const why = reason.trim() || null; // the merchant's own words, shown to the buyer; none typed, none sent
   const cur = await db.from('orders').select('status').match({ id: orderId, merchant_id: a.merchantId }).maybeSingle();
   const from = cur.data?.status as string | undefined;
   if (!from) return { ok: false, status: 404, message: 'Order not found' };
@@ -238,15 +244,15 @@ export async function cancelOrder(db: SupabaseClient, a: Actor, orderId: string,
   const r = await transition(db, a, orderId, {
     from: [from],
     match: {},
-    set: { status: 'cancelled', cancelled_reason: reason },
+    set: { status: 'cancelled', cancelled_reason: why ?? 'cancelled by the shop' },
     conflict: 'The order changed meanwhile — reload and try again',
   });
   if (!('order' in r)) return r;
   await Promise.all([
     db.rpc('release_stock', { p_order: orderId }),
-    db.from('order_status_history').insert({ order_id: orderId, from_status: from, to_status: 'cancelled', changed_by: 'agent', user_id: a.memberId ?? null, note: reason }),
+    db.from('order_status_history').insert({ order_id: orderId, from_status: from, to_status: 'cancelled', changed_by: 'agent', user_id: a.memberId ?? null, note: why }),
   ]);
-  await notifyBuyer(db, r.order, `Maazrat, aapka order ${r.order.order_number ?? ''} cancel kar diya gaya hai (${reason}). Koi sawal ho to yahan message karein.`);
+  await notifyBuyer(db, r.order, `Maazrat, aapka order ${r.order.order_number ?? ''} cancel kar diya gaya hai${why ? ` (wajah: ${why})` : ''}. Koi sawal ho to yahan message karein.`);
   await setCheckoutState(db, r.order, 'completed');
   return { ok: true };
 }

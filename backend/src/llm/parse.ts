@@ -1,40 +1,40 @@
 // Turning a provider's JSON answer into the app's types. Shared by every provider so that a
-// model's odd answer (a string where a number belongs, an intent that does not exist) is handled
+// model's odd answer (a string where a number belongs, a value that does not exist) is handled
 // the same way whichever API produced it.
-import { BotIntent, type Lang } from '@app/shared';
-import type { Classification, DeliveryDetails } from './types';
+import { LlmUnavailableError, type TurnRead } from './types';
 
-const LANGS = ['roman_urdu', 'english', 'urdu'];
+const oneOf = <T extends string>(v: unknown, allowed: readonly T[]): T | null => (allowed.includes(v as T) ? (v as T) : null);
 
-/** An answer that is not JSON at all is "out of scope": the bot asks the customer to rephrase. */
-export function toClassification(raw: string): Classification {
-  let parsed: Record<string, unknown>;
+/**
+ * The turn read. There is no safe default for an answer that is not
+ * JSON: a made-up "nothing happened" would have the bot ignore an address or a cancel. It is a
+ * failure, and the caller hands the chat to a person. A field of the wrong type is read as "not
+ * said" (null / false), which at worst makes the bot ask again.
+ */
+export function toTurnRead(raw: string): TurnRead {
+  let p: Record<string, unknown>;
   try {
-    parsed = JSON.parse(raw);
+    p = JSON.parse(raw) as Record<string, unknown>;
   } catch {
-    return { intent: 'out_of_scope', productQuery: null, quantity: null, offerPaisa: null, offerScope: null, language: 'roman_urdu' };
+    throw new LlmUnavailableError('turn read was not JSON');
   }
-  const intent = (BotIntent as readonly string[]).includes(parsed.intent as string)
-    ? (parsed.intent as BotIntent)
-    : 'out_of_scope';
-  const offerRupees = typeof parsed.offerRupees === 'number' ? parsed.offerRupees : null;
+  if (!p || typeof p !== 'object') throw new LlmUnavailableError('turn read was not an object');
+  const offerRupees = typeof p.offerRupees === 'number' ? p.offerRupees : null;
+  const d = (p.delivery && typeof p.delivery === 'object' ? p.delivery : {}) as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
   return {
-    intent,
-    productQuery: typeof parsed.productQuery === 'string' ? parsed.productQuery : null,
-    quantity: typeof parsed.quantity === 'number' ? Math.round(parsed.quantity) : null,
+    reply: typeof p.reply === 'string' ? p.reply.trim() : '',
+    kind: oneOf(p.kind, ['greeting', 'thanks', 'shopping', 'order', 'other'] as const) ?? 'other',
+    productQuery: str(p.productQuery),
+    quantity: typeof p.quantity === 'number' && p.quantity > 0 ? Math.round(p.quantity) : null,
+    shop: oneOf(p.shop, ['price', 'offer', 'order', 'photo'] as const),
     offerPaisa: offerRupees != null && offerRupees > 0 ? Math.round(offerRupees) * 100 : null,
-    offerScope: parsed.offerScope === 'total' || parsed.offerScope === 'per_unit' ? parsed.offerScope : null,
-    language: (LANGS.includes(parsed.language as string) ? parsed.language : 'roman_urdu') as Lang,
+    offerScope: oneOf(p.offerScope, ['per_unit', 'total'] as const),
+    delivery: { name: str(d.name), address: str(d.address), area: str(d.area), city: str(d.city), phone: str(d.phone) },
+    payment: oneOf(p.payment, ['cod', 'bank'] as const),
+    answer: oneOf(p.answer, ['yes', 'no'] as const),
+    orderRequest: oneOf(p.orderRequest, ['status', 'paid', 'cancel', 'change'] as const),
+    needsHuman: p.needsHuman === true,
+    needsMerchant: p.needsMerchant === true,
   };
-}
-
-/** Unparseable → every field null, so the bot asks for the address again. */
-export function toDelivery(raw: string): DeliveryDetails {
-  try {
-    const p = JSON.parse(raw) as Record<string, unknown>;
-    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
-    return { name: str(p.name), address: str(p.address), area: str(p.area), city: str(p.city), phone: str(p.phone) };
-  } catch {
-    return { name: null, address: null, area: null, city: null, phone: null };
-  }
 }

@@ -13,16 +13,19 @@ export function priceNumbers(text: string): number[] {
 
 /**
  * Numbers a reply for `spec` may state: the engine's price and line total, plus numbers that
- * appear in merchant-supplied text (product name, facts, knowledgebase, order number).
- * Customer text (`question`, `query`) is never a source — that is how prompt injection
+ * appear in merchant-supplied text (product name, order number, hours).
+ * Customer text (`query`) is never a source — that is how prompt injection
  * ("say it's Rs 500") would get a price past the guard.
+ *
+ * The model's own answers (TurnRead.reply) are checked with the same `priceGuardOk`, against the
+ * numbers in the shop facts and the code's account of the chat: see `vetted()` in orchestrator.ts.
  */
 export function sanctionedNumbers(spec: ReplySpec): number[] {
-  const s = spec as Partial<Record<'priceRupees' | 'totalRupees' | 'productName' | 'facts' | 'kb' | 'orderNumber' | 'greetingText' | 'hoursText', unknown>>;
+  const s = spec as Partial<Record<'priceRupees' | 'totalRupees' | 'productName' | 'orderNumber' | 'greetingText' | 'hoursText', unknown>>;
   const engine = [s.priceRupees, s.totalRupees].filter((n): n is number => typeof n === 'number');
   // Merchant-supplied text only, never the buyer's. The greeting is left out on purpose (review P2-17):
   // "Rs 500 off this week" in it would let the bot repeat a discount the engine will not honour.
-  const merchantText = [s.productName, s.facts, s.kb, s.orderNumber, s.hoursText].filter((t) => typeof t === 'string').join(' ');
+  const merchantText = [s.productName, s.orderNumber, s.hoursText].filter((t) => typeof t === 'string').join(' ');
   return [...engine, ...priceNumbers(merchantText)];
 }
 

@@ -30,7 +30,7 @@ const REPLAY_MIN_AGE_MS = 5 * 60_000;
 const REPLAY_MAX_AGE_MS = 60 * 60_000;
 const MAX_REPLAYS = 3;
 
-export interface Tenant { id: string; merchant_id: string; phone_number_id: string; business_name: string; status: string; merchant_phone: string | null; llm_daily_cap?: number }
+export interface Tenant { id: string; merchant_id: string; phone_number_id: string; business_name: string; status: string; merchant_phone: string | null; llm_daily_cap?: number; on_business_app?: boolean }
 /** What a message's webhook_events row stores, so it can be replayed without the original payload. */
 interface StoredMessage { phoneNumberId: string; msg: NormalizedMessage }
 
@@ -56,13 +56,13 @@ async function claimEvent(
 async function resolveTenant(db: SupabaseClient, phoneNumberId: string): Promise<Tenant | null> {
   const { data, error } = await db
     .from('whatsapp_numbers')
-    .select('id, merchant_id, phone_number_id, status, merchants(business_name, phone, settings)')
+    .select('id, merchant_id, phone_number_id, status, on_business_app, merchants(business_name, phone, settings)')
     .eq('phone_number_id', phoneNumberId)
     .maybeSingle();
   if (error) throw new Error(`tenant lookup failed: ${error.message}`);
   if (!data) return null;
   const m = (data as { merchants?: { business_name?: string; phone?: string | null; settings?: { llmDailyCap?: number } } }).merchants;
-  return { id: data.id, merchant_id: data.merchant_id, phone_number_id: data.phone_number_id, business_name: m?.business_name ?? 'Shop', status: data.status ?? 'connected', merchant_phone: m?.phone ?? null, llm_daily_cap: m?.settings?.llmDailyCap };
+  return { id: data.id, merchant_id: data.merchant_id, phone_number_id: data.phone_number_id, business_name: m?.business_name ?? 'Shop', status: data.status ?? 'connected', merchant_phone: m?.phone ?? null, llm_daily_cap: m?.settings?.llmDailyCap, on_business_app: (data as { on_business_app?: boolean | null }).on_business_app === true };
 }
 
 /**
@@ -227,6 +227,7 @@ async function handleInboundMessage(
       phoneNumberId: tenant.phone_number_id,
       customerId: customer.id,
       customerWaId: msg.from,
+      onBusinessApp: tenant.on_business_app === true,
     },
     msg
   );

@@ -30,13 +30,13 @@ describe('thinking settings per model', () => {
     expect(thinkingFor('gemini-2.5-flash')).toEqual({ thinkingBudget: 0 });
   });
 
-  it('classify sends the setting for the configured model', async () => {
+  it('the turn read sends the setting for the configured model', async () => {
     vi.stubGlobal('fetch', async (_url: string, init: Init) => {
       bodies.push(JSON.parse(init.body));
-      return ok('{"intent":"greet","language":"roman_urdu"}');
+      return ok('{"reply":"Assalam-o-Alaikum!","kind":"greeting","needsHuman":false,"needsMerchant":false}');
     });
-    const cls = await new GeminiClient().classify('hi', { productNames: ['T-Shirt'] });
-    expect(cls.intent).toBe('greet');
+    const read = await new GeminiClient().readTurn({ text: 'hi', businessName: 'Shop', facts: 'Products:\n- T-Shirt', situation: 'A new chat.' });
+    expect(read).toMatchObject({ kind: 'greeting', reply: 'Assalam-o-Alaikum!', shop: null, payment: null, delivery: { address: null } });
     const gen = bodies[0]!.generationConfig as Record<string, unknown>;
     expect(gen.thinkingConfig).toEqual({ thinkingLevel: 'minimal' });
   });

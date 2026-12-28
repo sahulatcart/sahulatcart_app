@@ -23,9 +23,11 @@ function stubDb(opts: { tenantError?: boolean; insert?: (eventId: string) => { c
   const db = {
     from: (table: string) => table === 'whatsapp_numbers'
       ? {
-          select: () => ({ eq: () => ({ maybeSingle: async () => opts.tenantError
+          // Like PostgREST, hand back only the columns the select names.
+          select: (cols = '') => ({ eq: () => ({ maybeSingle: async () => opts.tenantError
             ? { data: null, error: { message: 'connection reset' } }
-            : { data: { id: 'W1', merchant_id: 'M1', phone_number_id: 'PN1', merchants: { business_name: 'Shop' } }, error: null } }) }),
+            : { data: Object.fromEntries(Object.entries({ id: 'W1', merchant_id: 'M1', phone_number_id: 'PN1', status: 'connected', on_business_app: true, merchants: { business_name: 'Shop' } })
+                .filter(([k]) => cols.replace(/\([^)]*\)/g, '').split(',').map((c) => c.trim()).includes(k))), error: null } }) }),
         }
       : {
           insert: async (row: { event_id: string }) => {
@@ -45,6 +47,12 @@ describe('claimWebhookPayload (before the 200 to Meta)', () => {
     expect(complete).toBe(true);
     expect(inserted).toEqual(['a', 'b']);
     expect(changes[0]!.messages.map((m) => m.waMessageId)).toEqual(['a', 'b']);
+  });
+
+  it('the number row says whether it is also on the WhatsApp Business app, which the bot needs', async () => {
+    const { db } = stubDb({});
+    const { changes } = await claimWebhookPayload(payload(['a']), db);
+    expect(changes[0]!.tenant).toMatchObject({ id: 'W1', merchant_id: 'M1', phone_number_id: 'PN1', business_name: 'Shop', on_business_app: true });
   });
 
   it('skips a message already recorded (Meta redelivery)', async () => {

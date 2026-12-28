@@ -33,7 +33,9 @@ Per [docs/spec/00-overview.md](docs/spec/00-overview.md):
 
 1. **Deterministic pricing** — the negotiation floor and all discount logic live in code
    ([backend/src/negotiation/engine.ts](backend/src/negotiation/engine.ts)). The LLM never decides
-   prices; it only classifies intent and phrases replies.
+   prices; it reads the buyer's message, answers questions from the merchant's facts and phrases
+   the engine's price. It also never places, changes or cancels an order: only code does, after
+   the buyer confirms a read-back (see "Conversation orchestrator").
 2. **Never touch money** — no payment gateway, no fund custody. COD, or the merchant's own bank account
    with manual merchant verification. This keeps the product clear of SBP/EMI licensing.
 3. **Merchant always in control** — human takeover on any chat; the bot must never trap a customer with
@@ -92,7 +94,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **51 files, 611 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **53 files, 757 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -104,9 +106,19 @@ validates env the moment the logger is imported, so without it only pure modules
 values are fake on purpose — a test must never reach the real database, WhatsApp or Gemini.
 
 **Whole conversations are tested** in
-[orchestrator/orchestrator.flow.test.ts](backend/src/orchestrator/orchestrator.flow.test.ts): scripted
-intents in, replies and DB rows out, over [test-support/fake-db.ts](backend/src/test-support/fake-db.ts),
-an in-memory stand-in for the Supabase query builder. The fake implements only the builder calls the
+[orchestrator/orchestrator.flow.test.ts](backend/src/orchestrator/orchestrator.flow.test.ts) and
+[orchestrator.cases.test.ts](backend/src/orchestrator/orchestrator.cases.test.ts) (the 19 audit cases
+of 2026-12-17, numbered as in the changelog): what the model read in, replies and DB rows out, over
+[test-support/fake-db.ts](backend/src/test-support/fake-db.ts), an in-memory stand-in for the
+Supabase query builder. Both use [test-support/flow-harness.ts](backend/src/test-support/flow-harness.ts):
+`say(text, read)` sends a buyer message with the read the model would return (`askPrice()`, `buy`,
+`offer(700)`, `address()`; an empty read is "the model saw nothing"), `tap('pay_cod')` taps the
+button the bot last showed and `tapExact(id)` a stale or forged one. **`say()` stores the inbound
+message first, as the webhook does.** Before it did, "thank only once" passed in tests and failed in
+production, where the buyer's own unanswered "ok" sits between the bot's lines. The mocks live in
+`flow-mocks.ts` because `vi.mock` is hoisted per test file. **These tests script the model; they do
+not show what the model returns.** A change to `turnPrompt()` is measured on the live model (see
+"Conversation orchestrator"). The fake implements only the builder calls the
 order flow uses — a new call (`.or()`, `.range()`, …) needs adding there — and its RPCs are JS twins
 of the SQL in migrations 0006/0008. Change one, change the other. **This suite never runs the SQL**: try a new function in a scratch
 Postgres before it ships (db/README.md, "Trying SQL in a scratch Postgres").
@@ -311,6 +323,22 @@ works through the API. **Not yet proven against a real number.** Migration **002
   `value.waba_info.waba_id`. `ACCOUNT_OFFBOARDED` and a `disconnection_info.reason`
   (`PRIMARY_INACTIVITY`: the app unopened for about 14 days) mean reconnect.
 - Buyers there can edit and delete messages (`rawType` `edit` / `revoke`): store-only, like reactions.
+- **The bot answers a new contact there only about buying** (since 2026-12-17; spec 05 §3a.1). The
+  merchant's friends write to the same number, and every bot reply is one of the 1,000 free
+  messages. A contact is new while the chat is still in `greeting` (`newContact` in `runTurn()`).
+  A message about buying (`isBuying()` on the turn read), a named product or a catalog cart (type `order`) is answered and the chat
+  moves to `browsing`, **saved at once**, because some replies (shop info) leave the state as it
+  is. A bare greeting gets `NEW_CONTACT_GREETING`, and an unreadable voice note the usual "likh kar
+  bhej dein" line, each at most once a day (`context.greetedAt` / `voiceAskedAt`); never the
+  merchant's greeting. Anything else and a message with no text get no reply and bump
+  `unread_count`. That includes order questions and payment claims: the bot has no order of a new
+  contact's to report. STOP, a request for a person, a complaint and "AI down" are unchanged. The
+  gate sits **before** the after-quota and billing handoffs, so a personal contact never gets the
+  hand-over line; a new check that replies to new chats belongs after it.
+  **Nothing but a new chat may be in `greeting`**: Hand back (`routes/admin.ts`) and "start" resume
+  at `browsing`, or a buyer the merchant served by hand is met with silence. A new path that sets
+  `current_state` must not use `greeting`. `ctx.onBusinessApp` comes from `resolveTenant()`, and
+  the select must name the column. There is no Personal mark yet.
 - The handshake and the test order need a phone that is **not** the shop number
   (`merchantPhoneIsShopNumber` on the status makes the page say so).
 
@@ -333,13 +361,14 @@ template is **always** charged. So:
   **0010**, spec-02 column names, lowercase statuses); the `message_template_status_update` webhook
   updates them and notifies on rejected/paused (`template_status`). Resubmit creates `_v2`, `_v3`…
   because Meta refuses a rejected name for 30 days. Create/resubmit write `audit_log` rows.
-- **Fewer messages per sale**: the payment question is two reply buttons (`sendButtons`,
-  `askPaymentMethod()`) when a bank account exists; `handlePayment()` reads the tap id from
-  `message.raw.interactive.button_reply.id` (parse.ts puts only the title in `text`); bank details
+- **Fewer messages per sale**: the read-back carries the payment question as two reply buttons
+  (`sendButtons`, `readBack()`) when both methods are on, and the tap places the order; `onTap()`
+  reads the tap id from `message.raw.interactive.button_reply.id` (parse.ts puts only the title in
+  `text`); bank details
   and the screenshot ask are one message; the no-PDF COD confirmation is one message; a verified
   payment with a PDF is one document send with the text as caption. The flow tests assert the counts.
-- The flow harness's client mock now records `type`, `buttons`, `template`, `params`; `tap(id,
-  title)` simulates a button reply.
+- The flow harness's client mock records `type`, `buttons` (their ids), `template`, `params`;
+  `tap(id, title)` simulates a button reply.
 
 ### The message meter and the AI budget (M5, since 2026-10-13)
 
@@ -354,9 +383,9 @@ send in `client.ts`, every inbound in `webhook.ts`, and every AI call through `c
   orchestrator hands **new** conversations over; the three order-flow states finish. The handoff
   reply is itself one paid message.
 - `settings.llmDailyCap` (default 2,000): `runOrchestrator()` wraps the turn in `withLlmBudget()`
-  (AsyncLocalStorage), and `chargeLlmCall()` runs before classify, compose and address extraction,
+  (AsyncLocalStorage), and `chargeLlmCall()` runs before the turn read and compose,
   and around voice transcription in the webhook. Past the cap it throws `LlmUnavailableError`, so
-  classify falls into the existing "AI down" handoff and compose falls back to the template.
+  the read falls into the existing "AI down" handoff and compose falls back to the template.
   Outside a budget scope (admin actions, tests) it is a no-op. Both settings are validated in
   `lib/validation.ts`.
 - **Platform console (M6, since 2026-10-13).** [routes/platform.ts](backend/src/routes/platform.ts)
@@ -409,10 +438,70 @@ send in `client.ts`, every inbound in `webhook.ts`, and every AI call through `c
 
 ### Conversation orchestrator
 
-[backend/src/orchestrator/orchestrator.ts](backend/src/orchestrator/orchestrator.ts) is the state machine
-over `BotState` (`shared/src/enums.ts`): greeting → browsing → product_qa → negotiating →
-collecting_delivery → selecting_payment → awaiting_payment_proof → completed, plus `handoff`. Rules baked
-in that are easy to break accidentally:
+[backend/src/orchestrator/orchestrator.ts](backend/src/orchestrator/orchestrator.ts) runs one turn
+per buyer message over `BotState` (`shared/src/enums.ts`): greeting → browsing → negotiating →
+collecting_delivery → selecting_payment / confirming → awaiting_payment_proof → completed, plus
+`handoff`. [docs/spec/05-bot-flows.md](docs/spec/05-bot-flows.md) §2 is normative.
+
+**The model reads; the code decides** (since 2026-12-23). Until then a classifier returned one
+intent label and the label picked a fixed reply; 19 wrong replies came out of that, five of which
+placed, changed or cancelled an order nobody asked for (changelog 2026-12-17). Now `runTurn()`
+makes one model call, `readTurn()`: the model gets the shop facts (`factsText()`, merchant text
+only, **no product prices**), the code's own account of the chat (`situationText()`: product and
+price on the table, cart, the buyer's order, the one thing the bot is waiting for) and the last 12
+lines, and returns a `TurnRead` (`llm/types.ts`): what the message is, plus its own `reply` when it
+is a question or small talk. `dispatch()` turns the read into what happens. Rules that are easy to
+break:
+
+- **Only `confirmPending()` places, switches to COD or cancels an order**, and only for the
+  question saved in `context.confirm` (`place` / `cancel` / `switch_cod`, valid 24 h). It is reached
+  by: a tap whose button id carries that read-back's order (`yes:place:<orderId>`,
+  `pay_cod:place:<orderId>`; a tap on an older message does nothing), a whole-message yes
+  (`isPlainYes()`), the method's name as the whole message for a read-back that asks for one,
+  "cancel kar do" again for the cancel question, or the model's `answer: 'yes'` that `saidYes()`
+  lets through (at most 8 words, no question mark, negation, "lekin", "pehle" or question word).
+  **A new path that acts on an order goes through a `Pending` and `confirmPending()`; never act
+  on `read.payment`, `read.orderRequest` or `read.answer` directly.** What is placed must be the
+  draft that was read back, at the same total, with a method that is still on.
+- **The read-back is rendered by code** (`readBack()`): items, delivery, total, the payment method
+  when there is one, the address. With both methods on and none named, its two buttons are the
+  methods and the tap places the order, so a sale is still four bot messages. A bank-only shop
+  gets one more than before (the read-back, then the bank details).
+- **A question mid-step is answered, then the step is asked again** in the same message
+  (`converse()` → `answerAndResume()` → `resumeLine()`). While haggling the resumed line restates
+  the price, so the "ok" that follows answers a line that names it. A question never reaches the
+  engine: it is asked only on `shop: price | offer | order`.
+- **The model's reply is checked by `vetted()`**: dropped if it states a number of 50 or more that
+  is not in the facts or the situation (the same `priceGuardOk` as a phrased price; the buyer's
+  text is never a source), or if it claims an order action (`ACTION_CLAIM_RE`: "confirm ho gaya",
+  "cancel kar diya"). Dropped mid-checkout, the read-back is restated.
+- **"Malik se confirm kar ke batata hoon" tells the merchant** (`askMerchant()`: unread count, and
+  a `bot_needs_help` notification at most once in ten minutes per chat). The promise was empty
+  before: no notification was written.
+- **A placed order**: cancel is asked back first and done on a yes while the order is `confirmed`
+  or `awaiting_payment` (`CUSTOMER_CANCELLABLE`); a change, or a new address sent after it, hands
+  the chat to the merchant with a note naming the order. "COD kar dein" on a bank order waiting for
+  payment is asked back (`askSwitch()`), and that check sits **before** the change hand-over,
+  because the live model reads it as a payment choice *and* a change.
+- **A problem** ("abhi tak nahi mila", a complaint, asking for a person) is `needsHuman` → handoff,
+  before anything else in `dispatch()`.
+- **An unplaced checkout idle for 24 hours is dropped** at the buyer's next message (`settle()`),
+  so a returning buyer is not asked for the address of an order they walked away from.
+- **If the order cannot be placed** (no order number, the stock call fails) the buyer gets an
+  apology and the merchant the chat (`placeFailed()`), never "kaunsa product chahiye?".
+- **A photo or a PDF** while a bank order of the buyer's waits for payment is the receipt
+  (`paymentProof()`); "screenshot mil gaya" is said only once the file is stored and the claim
+  recorded, and after that the bot never asks for it again.
+- **Measure the prompt on the live model.** The flow tests script the read. `turnPrompt()` was
+  measured on `claude-haiku-5-5` with 51 buyer messages × 3 reads replayed through the orchestrator
+  over `FakeDb` (changelog 2026-12-23): the first run had 6 wrong outcomes of 132 that no unit test
+  could see ("bas karo" read as an offer moved the price; "COD kar dein" read as a change handed
+  the chat over). After changing the prompt, measure the rows that must not move in each chat
+  shape, not only the one being fixed. The probe was a temporary test file (dump the inputs,
+  ask the live model from a script outside the suite, replay the answers) and is **not committed**:
+  a test must never reach the real API. A run of 153 reads costs a few US cents.
+
+Still decided in code, before the model is asked:
 
 - **Human takeover**: if `conversations.status === 'human_takeover'`, the bot stays silent — it only
   stores the message and bumps `unread_count`.
@@ -420,49 +509,56 @@ in that are easy to break accidentally:
   **first**, before the merchant is even read: `customers.wa_opt_in_status='out'` or
   `is_blocked` → store, bump `unread_count`, no reply, no LLM call. The exact words `start` /
   `shuru` re-opt in. `STOP_RE` (whole message: stop, unsubscribe, band karo, bandh karo, msg mat
-  karo) runs in every state before the order-flow handlers and the classifier; `optOut()` sends
-  the one goodbye. A customer's first inbound message sets `wa_opt_in_status='in'` in the
-  webhook's `upsertCustomer()`; an `out` is never flipped back by a message. Block/unblock is
-  `routes/customers.ts`, managers only.
-- **AI down → hand off.** If intent classification or address extraction fails (quota, outage, bad key),
-  the chat goes to `handoff()` with a "Bot needs help" notification. Never promise a follow-up the bot
-  can't deliver, and never re-ask for an address it can't read.
+  karo) runs in every state before the model; `optOut()` sends the one goodbye. **Only those
+  words opt a buyer out**: the model has no way to (its "stop" label for "bas karo" mid-haggle
+  used to silence the bot for good), and it tells a buyer who asks to send STOP. A customer's
+  first inbound message sets `wa_opt_in_status='in'` in the webhook's `upsertCustomer()`; an `out`
+  is never flipped back by a message. Block/unblock is `routes/customers.ts`, managers only.
+- **AI down → hand off.** If the turn read fails (quota, outage, bad key, an answer that is not
+  the JSON asked for), the chat goes to `handoff()` with a "Bot needs help" notification. Never
+  promise a follow-up the bot can't deliver.
 - **Template-only replies.** `TEMPLATE_ONLY_KINDS` in [llm/types.ts](backend/src/llm/types.ts) are
-  procedural lines (ask for address, send screenshot, handoff, clarify, …) that always use
-  `fallbackText()` — no LLM call. A new reply kind that says the same thing every time belongs there.
+  procedural lines (send screenshot, handoff, clarify, order status, …) that always use
+  `fallbackText()` — no LLM call. `compose()` phrases only the lines that carry a price (quote,
+  counter, accept, hold, upsell) and the greeting. A new line that says the same thing every time
+  is a template or a plain string, not a model call.
 - **Ambiguous products.** `resolveProduct()` returns *several* candidates when a mention fits more than
   one product ("shirt" → T-Shirt, Dress Shirt); the bot keeps the active one if it is among them, else
   asks which. It never picks arbitrarily. The catalog query is ordered, so results are stable.
 - **Stock and bulk.** A quantity above tracked stock gets "sirf N available hain"; above 100 of an
   untracked item goes to the merchant as a bulk request.
-- **Order-flow states skip intent classification** (`collecting_delivery`, `selecting_payment`,
-  `awaiting_payment_proof`) to cut LLM calls, but each still routes through `handleEscape()` first so
-  cancel and human-handoff always work — otherwise customers get trapped in "send your address" loops.
 - **A plain yes while haggling is decided in code** (since 2026-12-17): in `negotiating`, a
   whole-message yes (`isPlainYes()`: "g", "ji", "jee", "ok", "theek hai", no negation word) is an
-  accept at the bot's last price, with no classifier call. Claude read "G" and "ji" as a greeting,
-  so the bot said salaam again and dropped the deal. Not after the add-on suggestion, where an "ok"
-  may be answering the order confirmation; the classify prompt covers ji / jee / g everywhere else.
-- **Order-status questions** (P8, since 2026-10-13): `STATUS_RE` (whole message) before the
-  classifier and inside `handleEscape()`, plus the `ask_status` / `claim_paid` intents, answer
-  from the buyer's latest *placed* order (`orderStatusReply()`, reply kind `order_status`,
-  template-only). `out_of_scope` without a product is the clarify line, never a price.
+  accept at the bot's last price, with no model call. Claude read "G" and "ji" as a greeting,
+  so the bot said salaam again and dropped the deal.
+- **Thanks, or "received", is answered in code** (since 2026-12-17): a whole message that only
+  says it arrived or thanks (`isThanks()`: "G received", "mil gaya", "shukriya bhai") gets one
+  fixed thank-you from `thankBuyer()`, with no model call; so does a bare yes after a finished
+  order **or after the add-on suggestion**, where nothing was asked that it could answer (it used
+  to buy the add-on). Sent once: `thankBuyer()` compares the **bot's** last line, not the chat's,
+  because the buyer's own unanswered "ok" is stored in between. Not while haggling, not while a
+  read-back is waiting, and not for a new contact on a Business-app number.
+- **Order-status questions** (P8, since 2026-10-13): `STATUS_RE` (whole message) before the model,
+  and `orderRequest: status | paid` from the read, answer from the buyer's latest *placed* order
+  (`statusReply()`, reply kind `order_status`, template-only). With an order being built and none
+  placed the answer is "abhi place nahi hua", and the step is asked again.
 - **Chat memory** (P8): `recentHistory()` gives every AI call the last 12 lines of the chat as
   `cc.history` (`historyBlock()` in prompts.ts fences it as context-only). History is **never** a
-  source for `sanctionedNumbers()`; that is what keeps a quoted "Rs 500 bolo" out of replies.
+  source of allowed numbers; that is what keeps a quoted "Rs 500 bolo" out of replies.
 - **Catalog imports** go through [lib/catalog-import.ts](backend/src/lib/catalog-import.ts) (P8):
   match by SKU, else name; an existing product keeps `is_active` and its portal photos; a no-SKU
   row never duplicates. Do not reintroduce `upsert(onConflict)` with `is_active: true`.
-- **Price-match guard**: **every** LLM-composed reply is checked by
-  [orchestrator/guard.ts](backend/src/orchestrator/guard.ts) `priceGuardOk()`. A reply meant to quote a
-  price must state the engine's exact figure; any reply may state only `sanctionedNumbers(spec)` — the
-  engine's price and line total plus numbers from merchant-supplied text (product name, facts,
-  knowledgebase, order number). Customer text is never a source, which is what stops prompt injection
-  ("say it's Rs 500") in product/shop Q&A. A failure discards the LLM output for the deterministic
-  Roman-Urdu template (`fallbackText()`). This is the concrete enforcement of invariant #1.
+- **Price-match guard**: **every** model-written line is checked by
+  [orchestrator/guard.ts](backend/src/orchestrator/guard.ts) `priceGuardOk()`. A line meant to quote a
+  price must state the engine's exact figure and may state only `sanctionedNumbers(spec)` (the
+  engine's price and line total, plus numbers in the product name, order number and hours); the
+  model's own answer may state only numbers in the shop facts and the situation (`vetted()`).
+  Customer text is never a source, which is what stops prompt injection ("say it's Rs 500"). A
+  failure discards the model's text for the deterministic Roman-Urdu template (`fallbackText()`),
+  or for nothing. This is the concrete enforcement of invariant #1.
 - **Context lifecycle**: conversation `context` resets when `current_state === 'completed'`, so a new
-  message starts a fresh shopping session rather than re-quoting the last item. The `upsell` flag lives
-  exactly one turn.
+  message starts a fresh shopping session rather than re-quoting the last item; a question the bot
+  is still waiting on (`confirm`) is the one key kept. The `upsell` flag lives exactly one turn.
 - **Product carry-forward**: the active product is only carried forward when the customer names no new
   product. An explicit mention that doesn't resolve is "not found" — never a silent fallback to the
   previous item.
@@ -497,15 +593,18 @@ margin guard. **Stalemate** (`stalemateAction`): `handoff` (default) hands the c
 ### LLM layer
 
 [backend/src/llm/](backend/src/llm/) is provider-agnostic behind `LlmClient`
-([llm/types.ts](backend/src/llm/types.ts)): `classify`, `compose`, `extractDelivery`, `transcribeAudio`.
+([llm/types.ts](backend/src/llm/types.ts)): `readTurn`, `compose`, `transcribeAudio`, `describeImage`.
 All language understanding and generation funnels through this one interface, with negotiation math
-entirely outside it. `compose` never gets free rein — it is handed a structured `ReplySpec` (a
-discriminated union of ~20 reply kinds) and only phrases it.
+entirely outside it. `readTurn` (since 2026-12-23; it replaced `classify` and `extractDelivery`)
+reads one buyer message and writes the answer to a question; `compose` is handed a structured
+`ReplySpec` and only phrases it. Eight reply kinds nothing sent any more were removed with the
+classifier (`order_ack`, `ask_delivery`, `ask_delivery_missing`, `ask_payment_method`,
+`payment_verified`, `chitchat`, `product_answer`, `kb_answer`).
 
 **Two providers, chosen by `LLM_PROVIDER`** (since 2026-12-03; [llm/index.ts](backend/src/llm/index.ts)):
 - `gemini` (the code default): Gemini for everything.
 - `anthropic` (**what production runs since 2026-12-16**): Claude ([llm/anthropic.ts](backend/src/llm/anthropic.ts), model `ANTHROPIC_MODEL`, default
-  `claude-haiku-5-5`) for intent, replies, addresses and product photos. **Claude takes no audio**, so
+  `claude-haiku-5-5`) for the turn read, phrased replies and product photos. **Claude takes no audio**, so
   voice notes still go to Gemini and `GEMINI_API_KEY` must stay set; without it a voice note is stored
   untranscribed. Production refuses to boot with `LLM_PROVIDER=anthropic` and no `ANTHROPIC_API_KEY`.
 
@@ -521,7 +620,8 @@ Rules that are easy to break:
   `additionalProperties: false`, and a nullable field is `anyOf: [..., { type: 'null' }]`. Gemini's
   `nullable: true` is not JSON Schema and is refused, so the two clients keep separate schemas.
 - **A refusal (`stop_reason: 'refusal'`) and an answer cut off at `max_tokens` are failures**, like a
-  timeout: `LlmUnavailableError`, so classify hands the chat over and compose ships the template.
+  timeout: `LlmUnavailableError`, so a failed read hands the chat over and compose ships the template.
+  `readTurn` asks for at most 800 output tokens; its reply is one or two sentences.
 - **Inference is pinned to the US** (`inference_geo: 'us'`, 1.1x the token price) because the privacy
   policy's sub-processor table says "USA" for Anthropic. Remove one only with the other.
 - `anthropic.test.ts` stubs the global `fetch` with real `Response`
@@ -573,9 +673,9 @@ Rules that are easy to break:
   shop cannot drop its last method: the settings PATCH and the bank-account DELETE answer 409
   `last_payment_method`. Switching the bot on is a request of its own (400 if the body also
   changes `codEnabled`, `deliveryConfigured`, `attestations`, the persona or the name). Both →
-  two buttons; COD only → a text confirm where a plain "haan" is a yes; bank only → no question, the
-  details go straight out; neither → handoff. Every path that takes a payment choice, including the
-  "COD kar dein" switch while waiting for a screenshot, goes through it. `settings.paymentInstructions`
+  the read-back ends with the two method buttons; one only → the read-back names it and asks for a
+  yes (bank only: the details go out after that yes); neither → handoff. Every path that takes a
+  payment choice, including the "COD kar dein" switch while waiting for a screenshot, goes through it. `settings.paymentInstructions`
   is appended under the bank details.
 - **The greeting is the merchant's.** `bot_persona.greeting` and today's hours
   (`todayHoursText()` in [lib/hours.ts](backend/src/lib/hours.ts), Pakistan time) travel on the
@@ -953,7 +1053,7 @@ DNS TXT is the only verification method those support, so there is no backup met
 - **The model is `gemini-3.5-flash-lite`** (since 2026-11-18; config.ts default and Railway's
   `GEMINI_MODEL`). `gemini-3.5-flash`, which Google now serves as 3.6-flash, took 19-98 s per call,
   so a reply waited 50 s+; the newer flash models answered 503 "high demand" after 80-95 s. Time a
-  model before switching to it (one classify-shaped call, check `ms` and `modelVersion`). Gemini 3+
+  model before switching to it (one `readTurn`-shaped call, check `ms` and `modelVersion`). Gemini 3+
   takes `thinkingLevel`, 2.x takes `thinkingBudget: 0`; 3.5-flash-lite refuses the latter with a 400,
   so **deploy code that picks the right one (`thinkingFor()`) before changing the variable**.
   `callGemini()` gives up at a deadline (15 s, compose 8 s, voice notes 30 s) and logs
@@ -965,7 +1065,7 @@ DNS TXT is the only verification method those support, so there is no backup met
   until 29 July 2028** (Meta's changelog, checked 2026-10-14; v26.0 came out 29 July 2026, v21.0 —
   the old code default — ends 21 January 2027). Move to a newer version only after testing a real
   connect and send against it, and update both the Railway value and `DEV_GRAPH_API_VERSION`.
-- **`/readyz?llm=1` makes a live Gemini call — never poll it.** Background monitors hitting it every
+- **`/readyz?llm=1` makes a live AI call (one `readTurn`; it reports `read` and `kind`) — never poll it.** Background monitors hitting it every
   15s once consumed an entire day's quota and sent hours into chasing a fault the monitoring caused.
   Use plain `/readyz` for liveness.
 - **Reactions (👍) are store-only.** Never generate a reply to a reaction.
