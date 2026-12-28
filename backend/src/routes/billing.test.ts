@@ -41,7 +41,7 @@ describe('GET /api/v1/admin/billing', () => {
     expect(b.usage).toMatchObject({ conversations: 0, outbound: 0 });
     expect(b.invoices).toHaveLength(1);
     expect(b.invoices[0]).toMatchObject({ id: invoiceId, status: 'due', amount_paisa: 299900 });
-    expect(b.plans.map((p: { id: string; pricePaisa: number }) => [p.id, p.pricePaisa])).toEqual([['pilot', 0], ['basic', 299900], ['pro', 799900]]);
+    expect(b.plans.map((p: { id: string; pricePaisa: number }) => [p.id, p.pricePaisa])).toEqual([['pilot', 0], ['basic', 500000], ['pro', 1200000]]);
     expect(typeof b.bankDetails).toBe('string');
   });
 });

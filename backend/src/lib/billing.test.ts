@@ -51,8 +51,8 @@ describe('runBillingJob (FR-P7.3, P7.7)', () => {
     expect(r.pastDue).toEqual([sub().id]);
     expect(sub().status).toBe('past_due');
     expect(invoices()).toHaveLength(1);
-    expect(invoices()[0]).toMatchObject({ merchant_id: 'M', plan: 'basic', status: 'due', amount_paisa: 299900, period_start: days(30).toISOString(), period_end: addMonths(days(30).toISOString(), 1) });
-    expect(titles().some((t) => t.startsWith('Invoice due: Basic plan, Rs 2,999'))).toBe(true);
+    expect(invoices()[0]).toMatchObject({ merchant_id: 'M', plan: 'basic', status: 'due', amount_paisa: 500000, period_start: days(30).toISOString(), period_end: addMonths(days(30).toISOString(), 1) });
+    expect(titles().some((t) => t.startsWith('Invoice due: Basic plan, Rs 5,000'))).toBe(true);
     expect(titles().some((t) => t === 'Your free pilot has ended')).toBe(true);
     expect(await runBillingJob(db.client, days(32))).toMatchObject({ pastDue: [], invoiced: [] }); // past_due rows are left alone
     expect(invoices()).toHaveLength(1);
@@ -64,7 +64,7 @@ describe('runBillingJob (FR-P7.3, P7.7)', () => {
     expect(await runBillingJob(db.client, days(12))).toMatchObject({ invoiced: [] });
     const r = await runBillingJob(db.client, days(13));
     expect(r.invoiced).toHaveLength(1);
-    expect(invoices()[0]).toMatchObject({ plan: 'pro', amount_paisa: 799900, period_start: end, period_end: addMonths(end, 1), status: 'due' });
+    expect(invoices()[0]).toMatchObject({ plan: 'pro', amount_paisa: 1200000, period_start: end, period_end: addMonths(end, 1), status: 'due' });
     expect(await runBillingJob(db.client, days(14))).toMatchObject({ invoiced: [] });
     expect(invoices()).toHaveLength(1);
 
@@ -77,7 +77,7 @@ describe('runBillingJob (FR-P7.3, P7.7)', () => {
   it('a paid invoice never sends the plan past due', async () => {
     const end = days(-1).toISOString();
     db.add('subscriptions', { merchant_id: 'M', plan: 'basic', status: 'active', current_period_start: addMonths(end, -1), current_period_end: end });
-    db.add('invoices', { merchant_id: 'M', subscription_id: sub().id, plan: 'basic', period_start: end, period_end: addMonths(end, 1), amount_paisa: 299900, status: 'paid' });
+    db.add('invoices', { merchant_id: 'M', subscription_id: sub().id, plan: 'basic', period_start: end, period_end: addMonths(end, 1), amount_paisa: 500000, status: 'paid' });
     expect(await runBillingJob(db.client, days(10))).toMatchObject({ pastDue: [], invoiced: [] });
     expect(sub().status).toBe('active');
   });

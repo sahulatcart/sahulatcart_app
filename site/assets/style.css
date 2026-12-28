@@ -153,6 +153,7 @@ a { color: inherit; text-decoration: none; }
 .btn-ghost:hover { border-color: var(--amber); color: var(--amber); transform: translateY(-2px); }
 .btn-dark { background: var(--ink); color: var(--cream); }
 .btn-dark:hover { transform: translateY(-2px); background: var(--emerald-deep); }
+.btn:disabled { opacity: .45; pointer-events: none; }
 
 /* ── Hero ──────────────────────────────────────────────────── */
 .hero {
@@ -337,7 +338,7 @@ p.sub { color: var(--muted); font-size: 17px; max-width: 60ch; }
 .cta-banner p { color: var(--muted-on-dark); margin-bottom: 30px; }
 
 /* ── Pricing ───────────────────────────────────────────────── */
-.plans { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; margin-top: 48px; align-items: stretch; }
+.plans { display: grid; grid-template-columns: repeat(2, 1fr); gap: 22px; max-width: 800px; margin: 48px auto 0; align-items: stretch; }
 .plan { background: var(--paper); border: 1px solid var(--line); border-radius: 22px; padding: 34px 28px; display: flex; flex-direction: column; position: relative; transition: transform .25s, box-shadow .25s; }
 .plan:hover { transform: translateY(-6px); box-shadow: var(--shadow); }
 .plan.hot { border: 2px solid var(--emerald); box-shadow: 0 24px 70px -24px rgba(36, 158, 135, .45); }
