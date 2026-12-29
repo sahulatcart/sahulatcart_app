@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **55 files, 786 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **55 files, 791 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -877,6 +877,19 @@ empty if the rows ever vanish: a lost row can only close sign-up, never open it.
 409 `inactive_membership` (support reinstates it) and an email another shop uses is 409
 `email_in_use` (migration 0019; the fake twin raises the same codes). The platform admin can still
 create one via `POST /api/v1/admin/merchants`. Credentials live in Supabase Auth, not in this repo.
+
+**One phone, one shop** (since 2026-12-29): an owner phone (`merchants.phone`) another shop already
+has is 409 `phone_in_use`, at bootstrap and in `PATCH /admin/profile`. Both call `phoneInUse()` in
+`lib/signup.ts`. It is a look before the write, in code, not a unique index or a line in
+`create_merchant_for_user()`: two shops shared a number before the rule and keep it. Easy to break:
+- **A login that already has a shop row is not asked** (its own number is "in use", by itself), so
+  a repeat bootstrap still returns the shop and a deactivated login still gets `inactive_membership`.
+- **Only a changing phone is checked in the profile**: the form sends the phone with every save.
+- **The check stays off the public sign-up form.** `/signup/check` would tell anyone whether a
+  number is a merchant's. The refusal comes after the email is confirmed, so `/auth/confirmed`
+  shows its details form (names kept, number empty) for `phone_in_use`, never the error page.
+- The phone is **not verified** at sign-up, so a wrong or taken number is cleared by hand in the
+  database, as is a shop the founders allow to share one (`POST /admin/merchants` sets no phone).
 Locally the portal cannot authenticate at all without `.env` + a running backend: `/api/v1/config`
 returns 502 and the client throws `supabaseKey is required`.
 

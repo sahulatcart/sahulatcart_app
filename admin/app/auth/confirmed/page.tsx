@@ -51,7 +51,17 @@ export default function ConfirmedPage() {
       if (r.ok) { go(await r.json()); return; }
       if (r.status === 403) return setState('closed');
       if (r.status === 400) return setState('details');
-      setMsg(await apiError(r));
+      const message = await apiError(r.clone());
+      // Their number belongs to another shop. The login is confirmed and has no shop yet, so ask
+      // for another number here, with the other two answers kept: the error page was a dead end.
+      const code = ((await r.json().catch(() => null)) as { error?: { code?: string } } | null)?.error?.code;
+      if (code === 'phone_in_use') {
+        const meta = data.session.user.user_metadata ?? {};
+        setF({ shopName: typeof meta.shopName === 'string' ? meta.shopName : '', ownerName: typeof meta.ownerName === 'string' ? meta.ownerName : '', phone: '' });
+        setMsg(message);
+        return setState('details');
+      }
+      setMsg(message);
       setState('error');
     })().catch(() => { if (!cancelled) setState('error'); });
     return () => { cancelled = true; };

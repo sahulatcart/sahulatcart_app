@@ -10,6 +10,7 @@ import { computeReadiness } from '../lib/readiness';
 import { IMAGE_TYPES, invalidProfileField, invalidZoneField } from '../lib/validation';
 import { validBusinessHours } from '../lib/hours';
 import { isPakistaniMobile, phoneDigits } from '../lib/phone';
+import { PHONE_IN_USE, phoneInUse } from '../lib/signup';
 import { MAX_IMAGE_BYTES, productImageUrl } from '../lib/images';
 import { syncBusinessProfile } from '../whatsapp/connect';
 
@@ -111,6 +112,10 @@ export async function onboardingRoutes(app: FastifyInstance): Promise<void> {
     if ('phone' in b) {
       const digits = phoneDigits(b.phone);
       if (!isPakistaniMobile(digits)) return reply.code(400).send({ error: { code: 'BAD', message: 'phone must be a Pakistani mobile number (+92 3xx xxxxxxx)' } });
+      // One phone, one shop. Only a number that is changing is checked: the form sends the phone
+      // with every save, and shops that shared a number before the rule must still be able to save.
+      const cur = await db.from('merchants').select('phone').eq('id', mid).maybeSingle();
+      if (cur.data?.phone !== digits && (await phoneInUse(db, digits, mid))) return reply.code(409).send({ error: { code: 'phone_in_use', message: PHONE_IN_USE } });
       patch.phone = digits;
     }
     if (Object.keys(patch).length) {
