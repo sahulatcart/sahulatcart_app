@@ -1,0 +1,21 @@
+# Supabase pauses a free project after 7 days of low database activity. While Railway runs, the backend
+# queries it every minute; this is for when Railway is down (December 2026: the database was paused too).
+# So it runs on GitHub and calls Supabase directly. Delete it once the project is on a paid plan.
+name: Keep Supabase awake
+on:
+  schedule:
+    - cron: '17 */6 * * *' # Supabase: "a few requests a day is usually enough"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ask:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # A picture that does not exist: Supabase looks it up in the database and says so. No key, nothing written.
+      # Any other answer (paused, unreachable) fails the run, and GitHub emails whoever last edited the schedule.
+      - name: Ask the database for a picture
+        run: |
+          answer=$(curl -sS -m 30 --retry 3 --retry-delay 20 --retry-all-errors "https://cfvwxwpmwqfghstwutdp.supabase.co/storage/v1/object/public/product-images/keep-awake-$GITHUB_RUN_ID")
+          echo "$answer"
+          grep -q 'Object not found' <<< "$answer"
