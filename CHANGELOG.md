@@ -2,7 +2,45 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
-## 2026-12-28 — Price: Rs 5,000 a month, first month free (site and app; not deployed)
+## 2026-12-29 — Backend and portal to Singapore, next to the database (not applied yet)
+
+Branch `feat/singapore-region`. **Merging moves nothing.** It takes effect only when someone with the Railway
+CLI runs `railway config apply` (steps below).
+
+**Why the portal is slow.** Backend and portal run in San Francisco, the database is in Mumbai. Measured
+from Lahore today: browser to backend and back about 0.29 s; each backend-to-Supabase trip about 0.30 s more
+(`/readyz` minus `/healthz`, and a made-up login on `/admin/me` minus `/healthz`). A page needs about 4 of
+those trips in a row for Orders, Inbox and Catalog, 9 or 10 for Settings and an order's page. The bot pays
+the same price: 5-9 s of each reply was database time on 2026-11-18.
+
+**The change.** One value on two services in `.railway/railway.ts`. The addresses do not change, and Railway's
+docs say a service without a volume has no downtime. Estimated, not measured: Orders from about 1.5 s to
+0.5 s. The site stays where it is; it never talks to the database.
+
+**The trap: `sfo` is not a region Railway accepts.** Its docs list only `us-west2`, `us-east4-eqdc4a`,
+`europe-west4-drams3a` and `asia-southeast1-eqsg3a` (Singapore), yet `sfo` is what this file has held
+since it was first written. On Railway's forum, projects holding `sfo` had an apply report success while the
+live setting stayed `sfo`, and a dashboard deploy put it back; Railway staff corrected those by hand. So:
+
+1. `railway config plan`. It must show **only** the region of `@app/backend` and `@app/admin`. If it also
+   wants to delete a variable, stop: that variable is on Railway but not in the file.
+2. `railway config apply`, then `railway config plan` again. It must be empty.
+3. In the dashboard, each of the two services: Settings, Scale. **Exactly one region, Singapore, one
+   replica.** If `sfo` is still there beside it, two backends are running, and the per-buyer queue, the
+   rate limits and the lockout are in memory, so buyers could get double or crossed replies. Remove it.
+4. If it will not leave `sfo`, ask on station.railway.com; that is what fixed it for others.
+5. `/healthz` uptime reset, a "hi" to the bot, then time `/readyz` against `/healthz` again. The gap should
+   fall well below 0.3 s.
+
+To undo: `us-west2` in place of the Singapore value, never `sfo`.
+
+**Not checked.** `railway config plan` was not run (no CLI on this machine), and whether Singapore costs
+more or is allowed on the current plan: the docs page does not say.
+
+**Next, separately.** The portal's login goes from the browser straight to `supabase.co`, which a Jazz line
+could not reach on 2026-12-05 (the connection never opened) while a Cybernet line can. Buyers are not affected.
+
+## 2026-12-28 — Price: Rs 5,000 a month, first month free (site and app; live since 2026-12-28 18:24 PKT, PR #71)
 
 Branch `feat/pricing-5000-12000`. Uzair asked for "2500 to 5000 per month, 1st month free, Meta messages
 billed to the merchant's own card".
