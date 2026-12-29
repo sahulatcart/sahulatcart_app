@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, MessageCircle, Phone, RefreshCw, Send, Smartphone, Unplug } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, CreditCard, MessageCircle, Phone, RefreshCw, Send, Smartphone, Unplug } from 'lucide-react';
 import AppShell, { BackLink, PageHead, Pill } from './AppShell';
 import { api, apiError, apiJson, dt } from '../lib/api';
 import { useToast } from './Toast';
@@ -22,6 +22,14 @@ import { useToast } from './Toast';
  */
 
 interface Config { metaAppId: string | null; embeddedSignupConfigId: string | null; graphVersion: string }
+
+// Meta's own Billing & payments page (the address its developer docs give). The card for WhatsApp
+// messages is added there, on Meta, never here: we do not see or store it. There is no popup of
+// Meta's that we can open for this step, and no API; a link is all a Tech Provider gets.
+const META_BILLING_URL = 'https://business.facebook.com/billing_hub/';
+const MetaBilling = () => (
+  <a className="btn ghost" href={META_BILLING_URL} target="_blank" rel="noopener noreferrer"><CreditCard aria-hidden /> Add payment method on Meta</a>
+);
 interface Status {
   status: 'none' | 'connecting' | 'connected' | 'needs_attention' | 'disconnected';
   phoneNumberId?: string; displayPhone?: string; displayName?: string | null;
@@ -220,7 +228,7 @@ export function WhatsAppConnect({ embedded = false, onChange }: { embedded?: boo
             <li>A Facebook login that manages your business.</li>
             <li>Your shop&rsquo;s phone number. If it is on the <strong>WhatsApp Business app</strong>, you keep the app and your chats: update the app first, and Meta will show a code to confirm there. A number on ordinary WhatsApp must be moved to the WhatsApp Business app before it can connect.</li>
             <li>For a number on the app: broadcast lists and disappearing messages stop working after you connect, and WhatsApp Web has to be linked again.</li>
-            <li>A payment method added to your WhatsApp Business account in Meta Business Manager, or Meta will not deliver messages.</li>
+            <li>A payment method on your WhatsApp Business account, or Meta can refuse to deliver messages. If you skip it in Meta&rsquo;s window, add it afterwards with the button this page shows once the number is connected.</li>
             <li>The display name must be your real shop name; Meta rejects made-up or generic names.</li>
           </ul>
           {st.status === 'disconnected' && <div className="callout" style={{ marginTop: 12 }}><div className="ico"><AlertTriangle aria-hidden /></div><div>This number was disconnected. The bot is off until you reconnect.</div></div>}
@@ -262,6 +270,7 @@ export function WhatsAppConnect({ embedded = false, onChange }: { embedded?: boo
           <div className="card-foot" style={{ marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button className="btn" onClick={retry} disabled={!!busy || (st.pinRequired && pin.length !== 6)}><RefreshCw aria-hidden /> {busy ?? 'Retry'}</button>
             <button className="btn ghost" onClick={connect} disabled={!!busy}><MessageCircle aria-hidden /> Reconnect</button>
+            {st.flagReason === 'policy' && <MetaBilling />}
           </div>
         </div>
       )}
@@ -280,6 +289,9 @@ export function WhatsAppConnect({ embedded = false, onChange }: { embedded?: boo
             <dt>Last checked</dt><dd>{dt(st.lastTestAt)}</dd>
           </dl>
           {st.onBusinessApp && <div className="callout mt-2 mb-0"><div className="ico"><Smartphone aria-hidden /></div><div className="grow">This number also works in your WhatsApp Business app. Friends and family can keep writing to it: the bot answers a new contact only when they ask about buying, and a plain &ldquo;hi&rdquo; or &ldquo;salam&rdquo; gets one short reply. When you reply to a customer from the app, the bot pauses on that chat until you press &ldquo;Hand back&rdquo; in the inbox. Switch off the app&rsquo;s greeting and away messages: each one counts as your reply and pauses the bot. Open the app at least once every two weeks, or WhatsApp disconnects the number from here.</div></div>}
+          <h3 style={{ marginTop: 18 }}>Paying Meta for messages</h3>
+          <p className="hint">Meta gives this number 1,000 free messages a month and charges the rest to a card you add on Meta, not here. The button opens Meta&rsquo;s Billing page: choose your WhatsApp Business account there, then &ldquo;Add payment method&rdquo;.</p>
+          <div className="mt-1"><MetaBilling /></div>
           <h3 style={{ marginTop: 18 }}>Pre-approved messages</h3>
           <p className="hint">Used only when a buyer&rsquo;s 24-hour window has closed and you press the paid button on an order. Meta reviews each one.</p>
           {(st.templates ?? []).length === 0 && <div className="hint">Being created&hellip; they appear here within a minute of connecting.</div>}

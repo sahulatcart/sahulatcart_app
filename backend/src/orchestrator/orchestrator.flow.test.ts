@@ -954,10 +954,29 @@ describe('billing mode (P7, FR-P7.6)', () => {
     expect(order().status).toBe('confirmed');
   });
 
-  it('the conversation allowance: the 300th chat of a pilot month hands off until the period resets', async () => {
+  // The trial's own limit is messages, not chats (the owner's rule, 2026-12-29): the 1,000th message
+  // the shop sends ends it, and the next buyer message outside a checkout is handed to the merchant.
+  it('a trial that has sent its 1,000 messages ends at the buyer\'s next message: one invoice, the chat handed over', async () => {
+    const s = sub({});
+    const usage = db.add('message_usage', { merchant_id: M, phone_number_id: 'PN-OTHER', period_month: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit' }).format(new Date()), outbound_count: 990, inbound_count: 5000 });
+    expect(await say('coffee mug kitne ka hai', askPrice())).toContain('Rs 800'); // 990 sent: still selling
+    expect(s.status).toBe('trial');
+
+    usage.outbound_count = 1000;
+    const reads = h.reads;
+    expect(await say('aur sasta?', askPrice())).not.toContain('Rs 800'); // not in checkout, so the mode applies
+    expect(h.reads).toBe(reads); // the model was not asked
+    expect(s.status).toBe('past_due');
+    expect(db.rows('invoices')).toHaveLength(1);
+    expect(db.rows('invoices')[0]).toMatchObject({ plan: 'basic', status: 'due' });
+    expect(notes().some((n) => String(n.body).includes('unpaid invoice'))).toBe(true);
+    expect(db.rows('notifications').some((n) => n.title === 'Your free pilot has ended: 1,000 messages used')).toBe(true);
+  });
+
+  it('the conversation allowance: the 1,000th chat of a pilot month hands off until the period resets', async () => {
     sub({});
     const now = new Date().toISOString();
-    for (let i = 0; i < 300; i++) db.add('conversations', { merchant_id: M, status: 'bot_active', current_state: 'completed', last_message_at: now, context: {} });
+    for (let i = 0; i < 1000; i++) db.add('conversations', { merchant_id: M, status: 'bot_active', current_state: 'completed', last_message_at: now, context: {} });
     await say('hi', greet);
     expect(convo().status).toBe('human_takeover');
     expect(notes().some((n) => String(n.body).includes('conversation allowance'))).toBe(true);

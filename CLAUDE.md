@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **53 files, 757 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **55 files, 780 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -120,7 +120,7 @@ production, where the buyer's own unanswered "ok" sits between the bot's lines. 
 `flow-mocks.ts` because `vi.mock` is hoisted per test file. **These tests script the model; they do
 not show what the model returns.** A change to `turnPrompt()` is measured on the live model (see
 "Conversation orchestrator"). The fake implements only the builder calls the
-order flow uses — a new call (`.or()`, `.range()`, …) needs adding there — and its RPCs are JS twins
+order flow uses — a new call (`.or()`, …) needs adding there — and its RPCs are JS twins
 of the SQL in migrations 0006/0008. Change one, change the other. **This suite never runs the SQL**: try a new function in a scratch
 Postgres before it ships (db/README.md, "Trying SQL in a scratch Postgres").
 `test-support/migrations.test.ts` only reads the migration files for one known mistake.
@@ -297,6 +297,11 @@ route files apply their own); the page is `admin/app/settings/whatsapp/`. Rules:
   name, address, description and hours to the number's WhatsApp profile, best effort, after the
   handshake. The address comes from `settings.kb.address` until P2 adds `merchants.address`; the
   picture is not pushed (needs Meta's upload API).
+- **The card for Meta's message charges is added on Meta, never here** (since 2026-12-29). Meta gives
+  a Tech Provider no popup and no API for it: the merchant adds it in WhatsApp Manager or the Billing
+  page. The WhatsApp card links there (`META_BILLING_URL` in `WhatsAppConnect.tsx`, the address Meta's
+  developer docs give) on a connected number and when the number is flagged `policy` (131042). A link
+  that carries the account id is not documented, so none is built.
 
 ### Numbers on the WhatsApp Business app (since 2026-12-16)
 
@@ -716,7 +721,30 @@ Rules that are easy to break:
   A price lives in three places that must change together (since 2026-12-28: Basic Rs 5,000,
   Pro Rs 12,000, the same names on the site): `site/pricing.html`, the `PLAN_*_PRICE_PAISA` defaults
   in config.ts, and the same variables on Railway, which win over the defaults if set. The site marks
-  Pro "Coming soon": several WhatsApp numbers per shop is not built, and Meta sync is switched off.
+  Pro "Coming soon": several WhatsApp numbers per shop and team access (inviting a manager or
+  staff) are not built. Yearly prices are on the site only: the app invoices by the month.
+  **The free trial is 15 days or 1,000 sent messages, whichever comes first** (since 2026-12-29;
+  `PLANS.pilot.trialDays` / `trialMessages`, and the same words on the pricing page). One function
+  ends a trial, `settleTrial()`: the job calls it, and so does `billingMode()` at a buyer's message,
+  so the 1,000th message ends the trial at the next message and not up to six hours later. Messages
+  running out only pulls `trial_ends_at` to now; the ending itself is the old one (first invoice due,
+  `past_due`, the bot hands new chats over, the portal stays open). Each step is one conditional
+  UPDATE and only the caller that flips the status notifies. The count is the meter's `outbound_count`
+  from the month the trial began (`trialMessagesSent()`); a failed read counts as 0, so a database
+  blip never ends a trial. A trial already running keeps its end date.
+- **Analytics** (since 2026-12-29): `GET /api/v1/admin/analytics?days=7|30|91`
+  ([routes/analytics.ts](backend/src/routes/analytics.ts)) answers from `buildReport()` in
+  [lib/analytics.ts](backend/src/lib/analytics.ts), which is pure and holds the definitions: a chat
+  is *closed* (an order placed in the period still stands), *lost* (its orders were cancelled or
+  returned, or it is with the merchant and no order came of it), *quiet* (no order, the bot has it,
+  and `window_expires_at` has passed) or still *open*. Chats in `greeting`, and chats in `completed`
+  with no order in the period, are left out. **Use `window_expires_at` for the buyer's silence, not
+  `last_message_at`**, which also moves when the merchant replies. `loadReport()` pages every read:
+  Supabase returns at most 1,000 rows a request without saying so. The charts are
+  [components/Charts.tsx](admin/components/Charts.tsx) (`Donut`, `ColumnChart`, `RankedBars`,
+  `Legend`), plain HTML/CSS and one SVG, no chart library. Their colours are the `--chart-*` tokens;
+  the three outcome colours were checked together for colour-blind readers in each theme, so never
+  change one alone, and every part keeps its name and number in text beside it.
 - **Order stages** (P4, since 2026-10-13): [orchestrator/order-stages.ts](backend/src/orchestrator/order-stages.ts)
   moves an order confirmed/paid → preparing → dispatched → delivered, one step at a time (`STAGE_FROM`),
   through the same `transition()`; anything else is 409. Routes are in
@@ -884,8 +912,27 @@ as a second Railway domain.
 **Cloudflare is now in front of the domain** (found 2026-10-12; done by the owner, undocumented until
 then): the nameservers are Cloudflare's, `https://sahulatcart.com` 301s to `www` correctly, and
 mail is on Cloudflare Email Routing (`route*.mx.cloudflare.net`), not Namecheap's forwarders. The
-SPF record still names Namecheap's forwarder; it only matters if mail is *sent* from
-`@sahulatcart.com`. The Search Console TXT survived. DNS-ROLLBACK.md's MX rows are now historical.
+root SPF record is Cloudflare's since 2026-12-29 (`v=spf1 include:_spf.mx.cloudflare.net ~all`; it
+named Namecheap's forwarder until then). **A domain may have only one SPF record**: a service that
+later sends as the root domain adds its `include:` to that record, never a second TXT. The Search
+Console TXT survived. DNS-ROLLBACK.md's MX and SPF rows are now historical.
+
+**The site shows role addresses, never the Gmail** (since 2026-12-29). Six Cloudflare routing rules
+forward `support@`, `sales@`, `billing@`, `privacy@`, `legal@` and `abuse@sahulatcart.com` to the
+shared inbox `sahulatcart2026@gmail.com`; the five personal aliases and the disabled catch-all were
+left as they are. They only **receive**: a reply from Gmail still leaves as the Gmail address until a
+sender is set up. A new address on the site needs its routing
+rule first, or mail to it bounces. Which page uses which: footers, About and Support →
+`support@`; the demo form → `sales@`; `privacy.html` and `data-deletion.html` → `privacy@`;
+`terms.html` → `legal@`; the abuse row on Support → `abuse@`; `refund-policy.html` → `billing@`.
+
+**Resend may send as the domain** (DNS added 2026-12-29; verification in Resend and Supabase's
+custom SMTP are still to do). Four records: TXT `resend._domainkey` (DKIM), CNAMEs `send` and
+`rsend` → `send.forge.rmta.net` / `rsend.forge.rmta.net`, and TXT `_dmarc` (`v=DMARC1; p=none;`).
+**The two CNAMEs must stay "DNS only"** (grey cloud); proxied, Resend never verifies them. They
+replace the MX + SPF pair on `send` that older Resend guides show, so do not add those as well: a
+name with a CNAME can hold nothing else. The zone lives in Fazal's personal Cloudflare account;
+`sahulatcart2026@gmail.com` is a member of it with the Administrator role (invited 2026-12-29).
 
 The same limit blocks `app.sahulatcart.com` for the admin portal, which stays on its Railway URL. The
 site's 8 Login links point at it directly.
@@ -998,7 +1045,8 @@ gradient paints as solid blocks. `admin/components/Wordmark.tsx` does the split 
 ## Legal pages and Meta Tech Provider status
 
 `site/` carries `terms.html`, `privacy.html`, `data-deletion.html`, `about.html` and `support.html`,
-written against Meta's actual Tech Provider obligations rather than a generic template.
+written against Meta's actual Tech Provider obligations rather than a generic template, plus
+`refund-policy.html` (2026-12-29), which a payment provider asks for before it opens a merchant account.
 **Status: approved.** Business verification 2026-11-02, app live 2026-11-03, App Review approved
 2026-11-28 (advanced access for `whatsapp_business_messaging` and `whatsapp_business_management`), so
 merchants can connect their own numbers through Embedded Signup. If you edit
@@ -1017,13 +1065,18 @@ them, these points are load-bearing and were put there for a reason:
   and the Business Manager entry.
 - `data-deletion.html` exists because Meta wants a **separate** Data Deletion Instructions URL, not a
   privacy-policy section.
+- `refund-policy.html` restates sections 9 and 13 of the terms (fees in advance, no refund for unused
+  time, cancel any time to the end of the paid period) and adds the cases an overpayment is returned
+  and the time limits. **Its numbers appear twice**, in the summary table and in the section; change
+  both, and keep `terms.html` in step. It says to cancel by email or phone because the portal has no
+  cancel button, although terms section 13 says "from your admin portal".
 - Pakistan has **no enacted** data protection statute; the PDP Bill is still before the legislature.
   The policy commits to its principles and cites PECA 2016 — it must not claim compliance with a law
   that does not exist.
 
 ## Marketing site — SEO files
 
-`site/` carries `robots.txt` and `sitemap.xml`. **`sitemap.xml` lists 9 URLs and is not generated** —
+`site/` carries `robots.txt` and `sitemap.xml`. **`sitemap.xml` lists 11 URLs and is not generated** —
 adding or renaming a page means editing it by hand, or Google never learns about the page.
 
 Canonical tags point at the **`.html`** form, which is what physically exists. Extensionless URLs work

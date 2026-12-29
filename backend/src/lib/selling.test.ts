@@ -45,7 +45,7 @@ describe('sellingStatus', () => {
 
   it('billing hand-over: overdue invoice, then the monthly allowance', () => {
     expect(s({ subscription: { plan: 'basic', status: 'past_due' } })).toMatchObject({ selling: false, code: 'past_due' });
-    expect(s({ subscription: { plan: 'pilot', status: 'trial' }, conversationsThisMonth: 300 })).toMatchObject({ selling: false, code: 'limit' });
+    expect(s({ subscription: { plan: 'pilot', status: 'trial' }, conversationsThisMonth: 1000 })).toMatchObject({ selling: false, code: 'limit' });
     expect(s({ subscription: null }).code).toBe('selling'); // no subscription row sells, as botMode does
   });
 });

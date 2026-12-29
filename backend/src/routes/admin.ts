@@ -253,31 +253,6 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true });
   });
 
-  // ── Analytics ──
-  app.get('/api/v1/admin/analytics', async (req, reply) => {
-    const mid = req.merchantCtx!.merchantId;
-    const [placed, negotiations] = await Promise.all([
-      db.from('orders').select('status, payment_method, payment_status, total, discount_total, subtotal, created_at').eq('merchant_id', mid).not('order_number', 'is', null),
-      db.from('negotiations').select('status, list_price, agreed_price').eq('merchant_id', mid),
-    ]);
-    const orders = placed.data ?? [];
-    const negs = negotiations.data ?? [];
-    const collected = orders.filter((o) => o.payment_status === 'verified' || o.payment_status === 'cod_collected').reduce((s, o) => s + o.total, 0);
-    const agreed = negs.filter((n) => n.status === 'agreed');
-    const avgDiscountPct = agreed.length ? Math.round((agreed.reduce((s, n) => s + (n.list_price ? (1 - (n.agreed_price ?? n.list_price) / n.list_price) : 0), 0) / agreed.length) * 1000) / 10 : 0;
-    const done = negs.filter((n) => n.status === 'agreed' || n.status === 'rejected');
-    return reply.send({
-      totalOrders: orders.length,
-      grossRevenue: orders.reduce((s, o) => s + o.total, 0),
-      collectedRevenue: collected,
-      returnCancelRate: orders.length ? Math.round((orders.filter((o) => ['cancelled', 'returned'].includes(o.status)).length / orders.length) * 1000) / 10 : 0,
-      codVsBank: { cod: orders.filter((o) => o.payment_method === 'cod').length, bank: orders.filter((o) => o.payment_method === 'bank_transfer').length },
-      negotiationWinRate: done.length ? Math.round((agreed.length / done.length) * 1000) / 10 : 0,
-      avgDiscountPct,
-      negotiationsAgreed: agreed.length,
-    });
-  });
-
   // ── Catalog ──
   app.get('/api/v1/admin/products', async (req, reply) => {
     const mid = req.merchantCtx!.merchantId;

@@ -37,7 +37,7 @@ describe('GET /api/v1/admin/billing', () => {
     const r = await app.inject({ method: 'GET', url: '/api/v1/admin/billing', headers: staff });
     expect(r.statusCode).toBe(200);
     const b = r.json();
-    expect(b).toMatchObject({ plan: 'pilot', mode: 'handoff', reason: 'past_due', limits: { conversations: 300 }, subscription: { status: 'past_due' } });
+    expect(b).toMatchObject({ plan: 'pilot', mode: 'handoff', reason: 'past_due', limits: { conversations: 1000 }, trial: null, subscription: { status: 'past_due' } });
     expect(b.usage).toMatchObject({ conversations: 0, outbound: 0 });
     expect(b.invoices).toHaveLength(1);
     expect(b.invoices[0]).toMatchObject({ id: invoiceId, status: 'due', amount_paisa: 299900 });
