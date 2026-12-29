@@ -3,11 +3,11 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, ArrowRight, Eye, EyeOff, Loader2 } from 'lucide-react';
-import { updatePassword } from '../../../lib/api';
+import { openEmailLink, updatePassword } from '../../../lib/api';
 import { getSupabase } from '../../../lib/supabase';
 import AuthLayout from '../../../components/AuthLayout';
 
-/** Where the password-reset email lands: the recovery session is in the URL hash. */
+/** Where the password-reset email lands: a one-time ?token_hash=, or the recovery session in the URL hash (older emails). */
 export default function NewPasswordPage() {
   const router = useRouter();
   const [ready, setReady] = useState<'checking' | 'ok' | 'no_session'>('checking');
@@ -27,6 +27,7 @@ export default function NewPasswordPage() {
       const sb = await getSupabase();
       const { data: sub } = sb.auth.onAuthStateChange((event) => { if (event === 'PASSWORD_RECOVERY' && !cancelled) setReady('ok'); });
       unsub = () => sub.subscription.unsubscribe();
+      if (await openEmailLink('recovery')) { if (!cancelled) setReady('ok'); return; }
       let { data } = await sb.auth.getSession();
       if (!data.session) { await new Promise((r) => setTimeout(r, 800)); ({ data } = await sb.auth.getSession()); }
       if (!cancelled) setReady((prev) => (prev === 'ok' ? 'ok' : data.session && fromLink ? 'ok' : 'no_session'));

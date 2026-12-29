@@ -85,7 +85,8 @@ hydrate — they look fine and respond to nothing. Fix: `rm -rf admin/.next` and
 
 ### Tests
 
-Vitest, backend only (no admin test suite). Test files sit next to their source as `*.test.ts`.
+Vitest. Nearly all of it is the backend's; the admin has one file, for the Supabase relay
+(`npm run test -w @app/admin`). Test files sit next to their source as `*.test.ts`.
 
 ```bash
 npm run test -w @app/backend                                   # all backend tests once
@@ -738,6 +739,22 @@ Rules that are easy to break:
   send, and reload only if the server says no. A round trip from Pakistan is about half a second,
   and two of them looked like "nothing happened". `apiJson()` shares concurrent identical GETs, and
   the Supabase config is cached per tab in `sessionStorage` `sk_cfg`.
+- **The browser never calls `supabase.co`** (since 2026-12-29): a Jazz line could not reach it, so a
+  merchant there could not log in. `getSupabase()` points at the portal's own `/sb`, and
+  [admin/lib/relay.ts](admin/lib/relay.ts) passes on an allow-list: the login calls, product pictures and
+  signed receipts. A new browser call to Supabase needs a line there, and a stored picture goes through
+  `fileUrl()` (`admin/lib/format.ts`). Rules that are easy to break:
+  - **Only pictures and PDFs are served** (`SAFE_FILE`). The files come from buyers and now share the
+    portal's origin, where an HTML or SVG file could read the merchant's login.
+  - **It lives in the portal, not the backend.** Railway replaces `X-Forwarded-For` on every hop, so the
+    backend sees all portal visitors as one address. That already applies to its own per-IP limits
+    (sign-up 10/min, pre-login 300/min): they are shared by everyone who comes through the portal.
+  - A 429 while a login is being renewed is turned into a 503: supabase-js logs the user out on a 429.
+  - Supabase counts all logins as one address (150 per 5 minutes). `Sb-Forwarded-For` is the way out.
+  - The auth emails link to the portal with `?token_hash=` (`openEmailLink()`), never to Supabase. The
+    templates live in the Supabase dashboard; their text is in [db/README.md](db/README.md).
+- **The portal's fonts are files in `admin/app/fonts`** (since 2026-12-29). Do not go back to
+  `next/font/google`: it downloads them during the build, and one bad answer from Google fails the deploy.
 - **The dashboard leads with the queue** (since 2026-10-15): `GET /admin/dashboard` returns
   `queue.{payments,chats,fulfil}`, the oldest five of each thing waiting on the merchant, and the
   page acts on them in place where no input is needed. `/inbox?c=<id>` opens a chat. A group's
@@ -773,11 +790,9 @@ Rules that are easy to break:
   instead: the admin has no `.env`, so `BACKEND_URL` falls back to `localhost:8080`, and the mock
   can't run alongside the real backend. **No mock is committed.** The one used on 2026-09-30 lived
   in a session scratchpad and is gone. A replacement needs:
-  - `/api/v1/config`, returning a fake `supabaseUrl` that points back at the mock.
+  - `/api/v1/config`, returning a fake `supabaseUrl` that points back at the mock, and any anon key.
   - `POST <supabaseUrl>/auth/v1/token` returning a session, plus `/auth/v1/logout`, so the real
-    login form works with any email and password.
-  - CORS headers and a 204 for `OPTIONS`, because the browser calls that fake Supabase URL
-    cross-origin.
+    login form works with any email and password. The portal's server calls it (`/sb`), so no CORS.
   - Fixture JSON for the `GET /api/v1/admin/*` routes, and `{ok:true}` for any write.
 
   Or skip login by putting a session straight into `localStorage` `sk_auth`.
@@ -830,7 +845,7 @@ empty if the rows ever vanish: a lost row can only close sign-up, never open it.
 `email_in_use` (migration 0019; the fake twin raises the same codes). The platform admin can still
 create one via `POST /api/v1/admin/merchants`. Credentials live in Supabase Auth, not in this repo.
 Locally the portal cannot authenticate at all without `.env` + a running backend: `/api/v1/config`
-returns 502 and the client throws `supabaseUrl is required`.
+returns 502 and the client throws `supabaseKey is required`.
 
 ### Config
 
@@ -856,6 +871,10 @@ is no `supabase/` folder. **The free plan has no automatic backups**, so never d
 | Marketing site | `site-production-d318.up.railway.app` | `site/Dockerfile` (nginx) |
 | Admin portal | `appadmin-production-0a30.up.railway.app` | `admin/Dockerfile` |
 | Backend | `appbackend-production-dae8.up.railway.app` | Railpack, `npm run build --workspace=@app/backend` |
+
+**The backend and the portal run in Singapore** (`asia-southeast1-eqsg3a`, since 2026-12-29), next to the
+database in Mumbai; the site stays in `sfo`. Move the two together, and keep one region with one replica.
+`sfo` is not on Railway's list of valid regions: to go back to the US use `us-west2`.
 
 **`www.sahulatcart.com` is live** on the `site` service (cut over from a Vercel deployment on
 2026-09-22). The apex redirects to it through a Namecheap **URL Redirect Record**, not through

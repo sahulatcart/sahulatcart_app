@@ -52,6 +52,20 @@ Supabase Dashboard → **Authentication → Hooks → Custom Access Token** →
 select `public.custom_access_token_hook`. Without this, JWTs carry no `merchant_id`
 claim and — by design — every tenant query returns **zero rows** (fail-closed).
 
+## Auth emails — link to the portal, not to Supabase (one-time, required)
+Supabase's own link opens `supabase.co`, which some Pakistani mobile networks cannot reach. In
+**Authentication → Emails → Templates**, replace the link in these two and leave the rest as it is.
+**Site URL** (Authentication → URL Configuration) must be the portal's address with no slash at the end.
+
+| Template | Link |
+|---|---|
+| Confirm sign up | `{{ .SiteURL }}/auth/confirmed?token_hash={{ .TokenHash }}&type=email` |
+| Reset password | `{{ .SiteURL }}/auth/reset?token_hash={{ .TokenHash }}&type=recovery` |
+
+Change them only after the portal version that understands these links is live (PR "Log in through the
+portal"). Links in emails already sent keep working. On the free plan, a project created since
+3 June 2026 must have custom SMTP switched on before Supabase lets you edit templates.
+
 ## Storage buckets to create (Phase 0/4)
 `product-images` (public-read, non-guessable keys), `payment-screenshots` (private),
 `inbound-media` (private), `order-slips` (private), `catalog-imports` (private).

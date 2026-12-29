@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, Loader2 } from 'lucide-react';
-import { apiError, bootstrap } from '../../../lib/api';
+import { apiError, bootstrap, openEmailLink } from '../../../lib/api';
 import { ArrowRight } from 'lucide-react';
 import { getSupabase } from '../../../lib/supabase';
 import AuthLayout, { useSiteUrl } from '../../../components/AuthLayout';
@@ -11,8 +11,8 @@ import AuthLayout, { useSiteUrl } from '../../../components/AuthLayout';
 const PRODUCT_NAME = process.env.NEXT_PUBLIC_PRODUCT_NAME || 'Sahulatcart';
 
 /**
- * Where the confirmation email lands. Supabase puts the session in the URL hash and the client
- * picks it up; then one call turns the login into a shop (idempotent, so a returning user with
+ * Where the confirmation email lands, with a one-time ?token_hash= (or, from an older email, the
+ * session in the URL hash, which the client picks up); then one call turns the login into a shop (idempotent, so a returning user with
  * no shop is sent here too) and we continue to onboarding.
  */
 export default function ConfirmedPage() {
@@ -40,6 +40,7 @@ export default function ConfirmedPage() {
     let cancelled = false;
     (async () => {
       const sb = await getSupabase();
+      await openEmailLink('email');
       // The hash is parsed on client creation; give a slow parse one more chance before giving up.
       let { data } = await sb.auth.getSession();
       if (!data.session) { await new Promise((r) => setTimeout(r, 800)); ({ data } = await sb.auth.getSession()); }

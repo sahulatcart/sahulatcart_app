@@ -20,4 +20,5 @@ jobs:
       - run: npm run typecheck
       - run: npm run typecheck -w @app/admin
       - run: npm run test -w @app/backend
+      - run: npm run test -w @app/admin
       - run: npm run lint -w @app/admin

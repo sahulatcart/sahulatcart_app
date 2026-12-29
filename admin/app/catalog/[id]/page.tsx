@@ -4,7 +4,7 @@ import { useParams } from 'next/navigation';
 import { ImagePlus, Loader2, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import AppShell, { BackLink, PageHead } from '../../../components/AppShell';
 import { api, apiError, apiJson } from '../../../lib/api';
-import { numBox } from '../../../lib/format';
+import { fileUrl, numBox } from '../../../lib/format';
 import { useToast } from '../../../components/Toast';
 
 interface Product {
@@ -109,7 +109,7 @@ export default function ProductDetail() {
               {d.imageUrls.map(({ ref, url }, i) => (
                 <div key={ref} style={{ position: 'relative', width: 112, height: 112, borderRadius: 'var(--r)', overflow: 'hidden', border: '1px solid var(--border)', background: 'var(--surface-2)' }}>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  {url && <img src={url} alt={i === 0 ? `${p.name} — main photo` : `${p.name} — photo ${i + 1}`} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
+                  {url && <img src={fileUrl(url)} alt={i === 0 ? `${p.name} — main photo` : `${p.name} — photo ${i + 1}`} loading="lazy" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />}
                   {i === 0 && <span className="pill brand" style={{ position: 'absolute', left: 6, bottom: 6 }}>Main</span>}
                   <button className="btn ghost icon-btn sm" style={{ position: 'absolute', top: 6, right: 6 }} onClick={() => removeImage(ref)} disabled={busy === ref} aria-label={`Delete photo ${i + 1}`}>
                     {busy === ref ? <Loader2 className="spin" /> : <Trash2 />}

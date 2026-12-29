@@ -1,28 +1,35 @@
 import './globals.css';
 import type { ReactNode } from 'react';
-import { JetBrains_Mono, Kaisei_Decol, Poppins } from 'next/font/google';
+import localFont from 'next/font/local';
 import { ToastProvider } from '../components/Toast';
 import { THEME_BOOT } from '../components/ThemeToggle';
 
-// Brand typefaces (guidelines §17): Poppins for the product, Kaisei Decol for
-// editorial display. Both need explicit weights — neither is a variable font.
-const poppins = Poppins({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
+// Brand typefaces (guidelines §17): Poppins for the product, Kaisei Decol for editorial display.
+// The files are Google Fonts' own Latin ones (SIL Open Font License 1.1), kept here because the build used
+// to download them and one bad answer from Google failed the deploy (2026-12-29).
+const poppins = localFont({
+  src: [
+    { path: './fonts/Poppins-400.woff2', weight: '400' },
+    { path: './fonts/Poppins-500.woff2', weight: '500' },
+    { path: './fonts/Poppins-600.woff2', weight: '600' },
+    { path: './fonts/Poppins-700.woff2', weight: '700' },
+  ],
   variable: '--font-poppins',
   display: 'swap',
 });
-const kaisei = Kaisei_Decol({
-  subsets: ['latin'],
-  weight: ['400', '700'],
+const kaisei = localFont({
+  src: [
+    { path: './fonts/KaiseiDecol-400.woff2', weight: '400' },
+    { path: './fonts/KaiseiDecol-700.woff2', weight: '700' },
+  ],
   variable: '--font-kaisei',
   display: 'swap',
+  adjustFontFallback: 'Times New Roman',
   preload: false, // empty-state headlines only — not worth preloading on every page
 });
-// Brand mono (guidelines §17) — order numbers, account numbers, IDs.
-const mono = JetBrains_Mono({
-  subsets: ['latin'],
-  weight: ['400', '500'],
+// Brand mono (guidelines §17) — order numbers, account numbers, IDs. One file holds both weights.
+const mono = localFont({
+  src: [{ path: './fonts/JetBrainsMono-400-500.woff2', weight: '400 500' }],
   variable: '--font-mono',
   display: 'swap',
   preload: false,

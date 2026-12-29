@@ -6,6 +6,7 @@ import { AlertTriangle, Ban, CheckCircle2, ChevronDown, CircleDashed, MessagesSq
 import AppShell, { BackLink, PageHead, PaymentPill, Pill, StatusPill, humanize } from '../../../../components/AppShell';
 import Dialog from '../../../../components/Dialog';
 import { api, apiError, apiJson, dt, rs } from '../../../../lib/api';
+import { fileUrl } from '../../../../lib/format';
 import { useToast } from '../../../../components/Toast';
 import { ago, changePlan, ChangePlanDialog, day, phone, SellingBadge, sellingTone, type PlanOption, type Selling } from '../../../../components/ConsoleParts';
 
@@ -328,7 +329,7 @@ export default function PlatformShop() {
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                   {p.thumbnailUrl
                     // eslint-disable-next-line @next/next/no-img-element -- storage thumbnails, already small; next/image would need the Supabase host configured
-                    ? <img src={p.thumbnailUrl} alt="" width={32} height={32} style={{ borderRadius: 6, objectFit: 'cover' }} />
+                    ? <img src={fileUrl(p.thumbnailUrl)} alt="" width={32} height={32} style={{ borderRadius: 6, objectFit: 'cover' }} />
                     : <span className="thumb" aria-hidden><Package /></span>}
                   <span>{p.name}{p.sku && <span className="hint mono" style={{ display: 'block' }}>{p.sku}</span>}</span>
                 </span>

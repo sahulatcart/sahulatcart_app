@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Download, FileUp, Loader2, Package, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import AppShell, { EmptyState, PageHead } from '../../components/AppShell';
 import { api, apiError, apiJson } from '../../lib/api';
-import { numBox } from '../../lib/format';
+import { fileUrl, numBox } from '../../lib/format';
 import { useToast } from '../../components/Toast';
 import Dialog, { ConfirmDialog } from '../../components/Dialog';
 
@@ -119,7 +119,7 @@ export default function Catalog() {
                       <Link href={`/catalog/${p.id}`} className="link row-top">
                         {p.thumbnailUrl
                           // eslint-disable-next-line @next/next/no-img-element
-                          ? <img src={p.thumbnailUrl} alt="" className="thumb" loading="lazy" />
+                          ? <img src={fileUrl(p.thumbnailUrl)} alt="" className="thumb" loading="lazy" />
                           : <span className="thumb" aria-hidden><Package /></span>}
                         {p.name}
                       </Link>

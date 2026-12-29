@@ -7,7 +7,7 @@ import AppShell, { Pill, PageHead } from '../../components/AppShell';
 import DeliveryZones, { type Zone } from '../../components/DeliveryZones';
 import { WhatsAppConnect } from '../../components/WhatsAppConnect';
 import { api, apiError, apiJson, dt, rs } from '../../lib/api';
-import { numBox } from '../../lib/format';
+import { fileUrl, numBox } from '../../lib/format';
 import { useToast } from '../../components/Toast';
 
 type StepKey = 'profile' | 'whatsapp' | 'catalog' | 'delivery' | 'payment' | 'persona' | 'testOrder';
@@ -286,7 +286,7 @@ function ProfilePanel({ s, onChange }: { s: Settings; onChange: () => Promise<vo
       <h3>Logo</h3>
       <div className="row" style={{ gap: 14, marginBottom: 14 }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        {logo ? <img src={logo} alt="Shop logo" width={56} height={56} style={{ borderRadius: 12, objectFit: 'cover' }} /> : <div className="hint">No logo yet.</div>}
+        {logo ? <img src={fileUrl(logo)} alt="Shop logo" width={56} height={56} style={{ borderRadius: 12, objectFit: 'cover' }} /> : <div className="hint">No logo yet.</div>}
         <label className="btn ghost sm m0"><ImagePlus aria-hidden /> {busy === 'logo' ? 'Uploading…' : 'Upload logo'}<input type="file" accept="image/*" className="sr-only" disabled={busy === 'logo'} onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} /></label>
       </div>
 

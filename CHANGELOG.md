@@ -2,7 +2,63 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
-## 2026-12-29 — Backend and portal to Singapore, next to the database (not applied yet)
+## 2026-12-29 — Log in through the portal: supabase.co is unreachable on some mobile networks. Also: fonts in the repo
+
+Branch `feat/login-through-portal`. **Not deployed. After it is live, two email templates must be changed in
+Supabase** (db/README.md, "Auth emails"); until then those two emails still open `supabase.co`.
+
+**The problem.** On a Jazz line (2026-12-05) the connection to our Supabase address never opened, while the
+portal itself loaded. The portal's login, session renewal, email links and pictures went from the browser
+straight there, so a merchant on that network saw "Wrong email or password" or a blank page. Buyers were not
+affected. Whether Jazz blocks it on purpose is unknown, and so is Zong, Telenor and Ufone.
+
+**The change, portal only.** The browser now talks only to the portal. `/sb/…` (`admin/lib/relay.ts`) passes on an
+allow-list to Supabase: the login calls, product pictures and signed receipts; anything else is a 404. No new
+Railway variable: the address comes from the backend's `/api/v1/config`. People stay logged in across the
+deploy (same `sk_auth` key), and links in emails already sent keep working.
+
+**Found on the way.**
+- **Railway replaces `X-Forwarded-For` on every hop** (measured: five calls through the portal did not touch the
+  caller's own rate-limit count). So a relay in the backend would have put every merchant behind one shared
+  login limit, which is why it lives in the portal. **The same already holds for the backend's per-IP limits:
+  sign-up (10 a minute) is shared by everyone who comes through the portal.** Not changed here.
+- **Files from buyers would now open on the portal's own address**, where an HTML or SVG "receipt" could read the
+  merchant's login. Only PNG, JPEG, WebP, GIF and PDF are passed on.
+- **supabase-js logs the user out when a session renewal gets a 429.** All logins now come from one address, so
+  that is likelier; the relay answers 503 instead, which keeps the session and retries.
+- The login form said "Wrong email or password" for every failure, a dead network included. It now says so when
+  the service cannot be reached or there were too many tries.
+
+**Fonts.** The portal's deploy failed today (`next/font`, "Cannot read properties of null (reading '1')"): the build
+downloads the fonts from Google and one answer was unusable. Second time (2026-12-16). The seven Latin files
+now live in `admin/app/fonts`, byte for byte what the build used to fetch.
+
+**Checked.** 22 new tests (`npm run test -w @app/admin`, now in CI), typecheck, lint, production build. The built
+portal in a browser against a stand-in backend and Supabase: wrong password, too many tries, login, a product
+picture, a renewal while Supabase is busy (login kept), both new email links, a used link, an old-style link,
+saving a new password; the browser contacted no host but the portal. Against the real Supabase, one made-up login,
+link and picture each: the right refusals. A dead end worth knowing: with `MSYS_NO_PATHCONV=1`, Windows curl
+cannot write to `/dev/null` and exits 23, so a wait loop built on it never ends.
+
+**Not checked.** A real Jazz, Zong, Telenor or Ufone SIM, and a real email with the new link.
+
+**Open.** Supabase counts all logins as one address now: 150 logins and renewals per 5 minutes in all. Fine for the
+first shops; `Sb-Forwarded-For` with a secret key is the way out.
+
+## 2026-12-29 — Backend and portal to Singapore, next to the database (live since 18:04 PKT, PR #72)
+
+**Applied from the Railway dashboard**, not with the CLI: Settings, Scale, Singapore on both services, Deploy.
+The list of changes showed exactly that (`asia-southeast1-eqsg3a` added, `sfo` removed) and it stuck; the
+Hobby plan allows one region at a time, and Railway's price list does not differ by region. No failed request in
+42 checks during the switch. The portal's first build failed on a Google font (entry above) and passed on a retry.
+
+| From Lahore | Before | After |
+|---|---|---|
+| Backend answers (`/healthz`) | 0.29 s | 0.13 s |
+| One database trip (`/readyz` minus `/healthz`) | 0.31 s | 0.11 s |
+| Orders, Inbox, Catalog (4 trips, calculated) | 1.5 s | 0.6 s |
+
+What follows was written before the move.
 
 Branch `feat/singapore-region`. **Merging moves nothing.** It takes effect only when someone with the Railway
 CLI runs `railway config apply` (steps below).

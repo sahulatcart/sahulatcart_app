@@ -15,6 +15,9 @@ export function phone(p: string | null | undefined): string {
  */
 export const numBox = (n: number | null | undefined): number | '' => (n ? n : '');
 
+/** A stored picture through the portal's own address (lib/relay.ts): some mobile networks cannot reach supabase.co. */
+export const fileUrl = (url: string): string => url.replace(/^https:\/\/[^/]+\.supabase\.co\/storage\//, '/sb/storage/');
+
 /** "4 min ago", "3 h ago", "2 days ago"; older than a week, the date. */
 export function ago(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return '—';
