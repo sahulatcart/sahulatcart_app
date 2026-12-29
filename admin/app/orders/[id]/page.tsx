@@ -4,6 +4,7 @@ import { useParams } from 'next/navigation';
 import { Banknote, Check, Image as ImageIcon, MapPin, MessageCircle, Package, PackageCheck, Phone, Truck, User, X } from 'lucide-react';
 import AppShell, { BackLink, PageHead, PaymentPill, StatusPill, humanize } from '../../../components/AppShell';
 import { api, apiError, apiJson, dt, rs } from '../../../lib/api';
+import { fileUrl } from '../../../lib/format';
 import { useToast } from '../../../components/Toast';
 import { ConfirmDialog } from '../../../components/Dialog';
 
@@ -67,7 +68,7 @@ export default function OrderDetail() {
   }
   async function viewShot() {
     const r = await apiJson<{ url?: string }>(`/api/v1/admin/orders/${id}/screenshot`).catch(() => ({ url: undefined }));
-    if (r.url) setShot(r.url); else toast('No stored screenshot for this order', 'error');
+    if (r.url) setShot(fileUrl(r.url)); else toast('No stored screenshot for this order', 'error');
   }
 
   if (!d) return <AppShell><div className="skeleton" style={{ height: 40, width: 260, marginBottom: 20 }} /><div className="split"><div className="skeleton" style={{ height: 260 }} /><div className="skeleton" style={{ height: 200 }} /></div></AppShell>;

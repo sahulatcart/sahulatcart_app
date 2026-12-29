@@ -37,13 +37,36 @@ export async function checkSignup(email: string): Promise<boolean> {
   return j?.allowed === true;
 }
 
+/** Why a login call failed when the person did nothing wrong, else null. */
+const notTheirFault = (e: { status?: number }): string | null =>
+  e.status === 429 ? 'Too many tries. Wait a few minutes and try again.'
+    : !e.status || e.status >= 500 ? 'We could not reach the login service. Check your internet and try again.' : null;
+
+/**
+ * Our emails link to the portal with ?token_hash=… (templates in db/README.md); this trades it for a
+ * login. It works once, so the answer is kept: React runs effects twice in development. False when the
+ * address has none, or when it was used or has expired.
+ */
+let emailLink: Promise<boolean> | undefined;
+export function openEmailLink(type: 'email' | 'recovery'): Promise<boolean> {
+  emailLink ??= (async () => {
+    const token_hash = new URLSearchParams(window.location.search).get('token_hash');
+    if (!token_hash) return false;
+    const { data, error } = await (await getSupabase()).auth.verifyOtp({ token_hash, type });
+    if (error || !data.session) return false;
+    window.history.replaceState(null, '', window.location.pathname);
+    return true;
+  })();
+  return emailLink;
+}
+
 /** Create the auth user; Supabase emails a confirmation link that lands on /auth/confirmed. */
 export async function signUp(email: string, password: string, data: SignupData): Promise<{ ok: true } | { ok: false; exists: boolean; message: string }> {
   const sb = await getSupabase();
   const { data: res, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: `${window.location.origin}/auth/confirmed`, data } });
   if (error) {
     const exists = (error as { code?: string }).code === 'user_already_exists' || /already/i.test(error.message);
-    return { ok: false, exists, message: error.message };
+    return { ok: false, exists, message: notTheirFault(error) ?? error.message };
   }
   // With "Confirm email" on, a repeat signup is answered with a user that has no identities.
   if (res.user && Array.isArray(res.user.identities) && res.user.identities.length === 0) return { ok: false, exists: true, message: 'already registered' };
@@ -75,7 +98,7 @@ export async function sendPasswordReset(email: string): Promise<string | null> {
 export async function updatePassword(password: string): Promise<string | null> {
   const sb = await getSupabase();
   const { error } = await sb.auth.updateUser({ password });
-  return error ? error.message : null;
+  return error ? notTheirFault(error) ?? error.message : null;
 }
 
 /** The server's error message from a failed response, for a toast. */
@@ -109,7 +132,7 @@ export async function signIn(email: string, password: string): Promise<true | st
   if (!error) return true;
   const code = (error as { code?: string }).code;
   if (code === 'email_not_confirmed' || /not confirmed/i.test(error.message)) return 'Confirm your email first: open the link we sent you, or sign up again for a new one.';
-  return 'Wrong email or password.';
+  return notTheirFault(error) ?? 'Wrong email or password.';
 }
 
 export async function signOut(): Promise<void> {
