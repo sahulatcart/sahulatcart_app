@@ -6,6 +6,10 @@ export default defineRailway(() => {
   // "/backend/**" a shared/-only or lockfile-only push redeployed nothing and the old build kept serving.
   const workspace = ["/shared/**", "/package.json", "/package-lock.json", "/tsconfig.base.json"];
 
+  // The database is in Mumbai; from San Francisco every query took about 0.3 s. Backend and portal move
+  // together. Keep one region with one replica: the message queue and rate limits live in memory.
+  const SINGAPORE = "asia-southeast1-eqsg3a";
+
   const site = service("site", {
     source: sahulatcart_app,
     build: { builder: "DOCKERFILE", dockerfilePath: "site/Dockerfile", watchPatterns: ["/site/**"] },
@@ -16,7 +20,7 @@ export default defineRailway(() => {
     source: sahulatcart_app,
     build: { buildCommand: "npm run build --workspace=@app/backend", buildEnvironment: "V3", builder: "RAILPACK", watchPatterns: ["/backend/**", ...workspace] },
     start: "node backend/dist/index.js",
-    replicas: { "sfo": 1 },
+    replicas: { [SINGAPORE]: 1 },
     networking: { privateNetworkEndpoint: "appbackend" },
     // SIGNUP_OPEN / SIGNUP_ALLOWLIST are not declared on purpose (2026-10-14): sign-up is set from the
     // platform console (platform_settings); config.ts keeps both as a closed, empty fallback.
@@ -28,7 +32,7 @@ export default defineRailway(() => {
     source: sahulatcart_app,
     build: { buildCommand: "echo docker-build", buildEnvironment: "V3", builder: "DOCKERFILE", dockerfilePath: "admin/Dockerfile", watchPatterns: ["/admin/**", ...workspace, "/.dockerignore"] }, // the Dockerfile copies the whole repo
     start: "npm run start -w @app/admin",
-    replicas: { "sfo": 1 },
+    replicas: { [SINGAPORE]: 1 },
     networking: { privateNetworkEndpoint: "appadmin" },
     // FIX: purpose unknown (not in the code). Kept as-is until the owner decides; undeclared, an apply deletes it.
     env: { BACKEND_URL: preserve(), FIX: preserve(), NEXT_PUBLIC_PRODUCT_NAME: preserve(), NEXT_PUBLIC_SENTRY_DSN: preserve() },
