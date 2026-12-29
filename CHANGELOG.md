@@ -24,6 +24,37 @@ after 7 days of low activity.
 Also reported by Uzair the same evening: Fazal tested a real sign-up and a real password reset, and the portal on
 mobile data, all working; and Uzair connected their own WhatsApp Business number.
 
+## 2026-12-29 — A Gemini timing test that failed about one run in six on a busy machine (test only)
+
+Branch `fix/flaky-gemini-timing-test`. No production code changed. (Filed under the entry above so it
+does not collide with the changelog entry of the open phone-number pull request, #76.)
+
+**Symptom.** One full backend run failed with `expected 1 to be greater than or equal to 2` at
+`llm/gemini.test.ts:56` ("abandons an attempt that does not answer, and gives up by the deadline").
+The file alone passed three times and the next full run passed. Nothing under `llm/` had changed.
+
+**Cause.** The test ran on the real clock with 60 ms to spare: a 40 ms attempt timeout, the code's
+300 ms back-off, a 400 ms deadline. `pause()` refuses a back-off that would end at or past the
+deadline, so the first timeout had only to fire 60 ms late and there was no second attempt to count.
+With all 55 files running at once, a timer that late is ordinary. Reproduced on purpose: 24 busy
+loops on 12 cores, and one run in six failed the same way.
+
+**Fix.** The test runs on vitest's fake clock and states exact figures: timeouts asked for `[40, 40]`,
+two attempts, gave up at 380 ms.
+- **Node's `AbortSignal.timeout()` does not follow the fake clock** (its timer is not the global
+  `setTimeout`), while `Date.now()` does, so the two would disagree. The test replaces it with one
+  built on `setTimeout` that aborts with the same `TimeoutError`.
+- Not done: a longer deadline on the real clock. 1,500 ms would give about a second to spare, cost a
+  second per run, and still depend on how busy the machine is.
+- The test still bites: each of "no retry after a timeout", "back-off ignores the deadline" and
+  "no timeout on the request" in `gemini.ts` fails it (tried one at a time, then restored).
+
+**Checked.** Under the same load, 15 runs of 15 pass. Full suite twice, 786 of 786 both times.
+
+**Left as they are.** The other two tests in that block and the Claude twin in `anthropic.test.ts`
+also use the real clock, with wide margins (deadlines of 2 to 5 s, a 1,500 ms bound on a 300 ms
+deadline). None failed in any run today, loaded or not.
+
 ## 2026-12-29 — A checked login is remembered for a minute (live since 19:57 PKT, PR #75)
 
 Branch `feat/remember-login`. Backend only: `lib/auth.ts` and four one-line calls in the platform routes.
