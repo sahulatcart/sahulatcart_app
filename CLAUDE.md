@@ -910,7 +910,8 @@ off the previous owner's on 2026-09-21).
 keys and data were unchanged, so no env var moved. The transfer required disconnecting Supabase's
 GitHub integration. Nothing used it: migrations are applied by hand from `db/migrations`, and there
 is no `supabase/` folder. **The free plan has no automatic backups**, so never delete the project to
-"move" it. It holds the only copy of the live data.
+"move" it. It holds the only copy of the live data. It also pauses a project after 7 days of low activity:
+`.github/workflows/keep-supabase-awake.yml` queries it every 6 hours from GitHub, for when Railway is down.
 
 | Service | URL | Build |
 |---|---|---|
@@ -944,8 +945,8 @@ rule first, or mail to it bounces. Which page uses which: footers, About and Sup
 `support@`; the demo form → `sales@`; `privacy.html` and `data-deletion.html` → `privacy@`;
 `terms.html` → `legal@`; the abuse row on Support → `abuse@`; `refund-policy.html` → `billing@`.
 
-**Resend may send as the domain** (DNS added 2026-12-29; verification in Resend and Supabase's
-custom SMTP are still to do). Four records: TXT `resend._domainkey` (DKIM), CNAMEs `send` and
+**Resend sends as the domain** (verified, and Supabase's custom SMTP uses it for the sign-up and
+password-reset emails, since 2026-12-29). Four records: TXT `resend._domainkey` (DKIM), CNAMEs `send` and
 `rsend` → `send.forge.rmta.net` / `rsend.forge.rmta.net`, and TXT `_dmarc` (`v=DMARC1; p=none;`).
 **The two CNAMEs must stay "DNS only"** (grey cloud); proxied, Resend never verifies them. They
 replace the MX + SPF pair on `send` that older Resend guides show, so do not add those as well: a

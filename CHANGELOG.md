@@ -49,7 +49,29 @@ two guard against refusing too much and fail when their condition is removed. Ba
 55 files. In a browser over a mock backend: a taken number shows the form with the message, the
 same number again is refused again, another number opens the wizard.
 
-## 2026-12-29 — A checked login is remembered for a minute (not deployed)
+## 2026-12-29 — A scheduled query keeps Supabase from being paused (starts when merged)
+
+Branch `chore/keep-supabase-awake`. Uzair asked for a query every 2 days, because Supabase pauses a free project
+after 7 days of low activity.
+
+- **While Railway runs, this cannot happen:** the backend queries the database every minute (the replay sweeper) and
+  writes a heartbeat row. The project was paused in early December while Railway was stopped (found down 11-30),
+  so that is the likely cause. A query inside the backend would stop with it, so this one runs on GitHub
+  (`.github/workflows/keep-supabase-awake.yml`) and calls Supabase directly.
+- **Every 6 hours, not every 2 days.** Supabase's FAQ says "a few requests a day is usually enough", and that it is no
+  guarantee. Only the paid plan is never paused.
+- **No key.** It asks Storage for a picture that does not exist. Storage looks it up in the database: "Object not
+  found" for our bucket, "Bucket not found" for a made-up one. Anything but the first fails the run, so GitHub's
+  email doubles as an alarm. A read on a table would have needed a key or a function open to `anon`.
+- **GitHub switches schedules off in a public repo after 60 days with no repo activity.** Re-enable it on the Actions
+  page then.
+- Checked: the step's script run locally, right answer exit 0, wrong answer exit 1. The schedule itself can only run
+  from `main`.
+
+Also reported by Uzair the same evening: Fazal tested a real sign-up and a real password reset, and the portal on
+mobile data, all working; and Uzair connected their own WhatsApp Business number.
+
+## 2026-12-29 — A checked login is remembered for a minute (live since 19:57 PKT, PR #75)
 
 Branch `feat/remember-login`. Backend only: `lib/auth.ts` and four one-line calls in the platform routes.
 
@@ -70,7 +92,7 @@ request. Now one check serves a page's concurrent requests and everything else f
 instant effect fail, as they should. Whole backend suite and typecheck.
 **Not measured yet:** the real saving. Time a signed-in page before and after the deploy.
 
-## 2026-12-29 — Sign-up and password-reset emails go through Resend (live since 19:26 PKT; no real email seen yet)
+## 2026-12-29 — Sign-up and password-reset emails go through Resend (live since 19:26 PKT, tested by Fazal)
 
 Dashboards only, no code, with Uzair. Until today Supabase sent these from its own test mailer, which reaches only
 members of our Supabase team, two an hour. **So no merchant outside the team could confirm a sign-up or reset
@@ -83,7 +105,7 @@ a password.** Found on 11-12 and left open since.
   `noreply@sahulatcart.com`); limit now 30 an hour. Uzair created the key and typed it in; it is not in this repo.
   **Chrome filled an old username and password into that form by itself;** clear both before saving.
 - The two templates link to the portal (db/README.md, "Auth emails"). They could not be edited before SMTP was on.
-- **Open:** Fazal tests a real sign-up and a real reset. `RESEND_API_KEY` is still not on Railway, so order
+- **Open:** `RESEND_API_KEY` is still not on Railway, so order
   alerts by email stay off. The privacy policy's Resend row names only order alerts, and its Railway row still
   says USA although the servers are in Singapore since today: both need the owner's OK on the wording.
 
