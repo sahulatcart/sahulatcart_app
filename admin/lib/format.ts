@@ -18,6 +18,16 @@ export const numBox = (n: number | null | undefined): number | '' => (n ? n : ''
 /** A stored picture through the portal's own address (lib/relay.ts): some mobile networks cannot reach supabase.co. */
 export const fileUrl = (url: string): string => url.replace(/^https:\/\/[^/]+\.supabase\.co\/storage\//, '/sb/storage/');
 
+/** Paisa as a short rupee figure for a chart axis: "Rs 500", "Rs 12k", "Rs 1.5 lakh", "Rs 2 crore". */
+export function rsShort(paisa: number): string {
+  const r = Math.round((paisa ?? 0) / 100);
+  const cut = (n: number) => String(Math.round(n * 10) / 10);
+  if (r >= 10_000_000) return `Rs ${cut(r / 10_000_000)} crore`;
+  if (r >= 100_000) return `Rs ${cut(r / 100_000)} lakh`;
+  if (r >= 1000) return `Rs ${cut(r / 1000)}k`;
+  return `Rs ${r}`;
+}
+
 /** "4 min ago", "3 h ago", "2 days ago"; older than a week, the date. */
 export function ago(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return '—';

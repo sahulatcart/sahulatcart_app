@@ -24,6 +24,7 @@ class Query implements PromiseLike<Result> {
   private head = false;
   private sort?: [string, boolean];
   private max?: number;
+  private skip = 0;
   private conflict?: string[];
 
   constructor(private db: FakeDb, private table: string) {}
@@ -45,6 +46,7 @@ class Query implements PromiseLike<Result> {
   match(o: Row) { Object.entries(o).forEach(([k, v]) => this.eq(k, v)); return this; }
   order(c: string, o?: { ascending?: boolean }) { this.sort = [c, o?.ascending !== false]; return this; }
   limit(n: number) { this.max = n; return this; }
+  range(from: number, to: number) { this.skip = from; this.max = to - from + 1; return this; }
   single() { this.want = 'single'; return this; }
   maybeSingle() { this.want = 'maybe'; return this; }
 
@@ -76,7 +78,7 @@ class Query implements PromiseLike<Result> {
       const [c, asc] = this.sort;
       rows = [...rows].sort((a, b) => ((a[c] > b[c] ? 1 : a[c] < b[c] ? -1 : 0) * (asc ? 1 : -1)));
     }
-    rows = rows.slice(0, this.max).map((r) => this.embed(clone(r)));
+    rows = rows.slice(this.skip, this.max === undefined ? undefined : this.skip + this.max).map((r) => this.embed(clone(r)));
     const count = rows.length;
     if (this.head) return { data: null, error: null, count };
     if (this.want === 'many') return { data: rows, error: null, count };

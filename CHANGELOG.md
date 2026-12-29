@@ -2,6 +2,266 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-29 — DNS records for sending mail through Resend, and a second Cloudflare login (live)
+
+Uzair asked Fazal for four DNS records on `sahulatcart.com`, so that Resend can send sign-up and
+password-reset mail from the domain, and for the company Gmail to be a member of the Cloudflare
+account. Done in the Cloudflare dashboard (the account that holds the zone is Fazal's personal
+one, "Khanfazal6888@gmail.com's Account"; the company Gmail's own Cloudflare account is empty).
+
+| Type | Name | Content | Proxy |
+|---|---|---|---|
+| TXT | `resend._domainkey` | Resend's public DKIM key (`p=MIGf…`, 218 characters) | n/a |
+| CNAME | `rsend` | `rsend.forge.rmta.net` | DNS only |
+| CNAME | `send` | `send.forge.rmta.net` | DNS only |
+| TXT | `_dmarc` | `v=DMARC1; p=none;` | n/a |
+
+The zone went from 9 records to 13; no existing record was edited or deleted. Checked afterwards
+with `dig` against Cloudflare's own name server and 8.8.8.8: the DKIM value matches the one Uzair
+sent character for character, both CNAMEs resolve, and through them `send.sahulatcart.com` answers
+with Resend's SPF and MX. The site still answers 200 and the three Email Routing MX rows are as
+they were.
+
+- **These are not the records Resend's older guides show.** Those list an MX and an SPF TXT on
+  `send` pointing at `amazonses.com`. Domains added to Resend after August 2026 get two CNAMEs
+  instead, whose targets carry the SPF and MX. Before adding them the targets were looked up:
+  `rsend.forge.rmta.net` answers with exactly the old pair (`include:amazonses.com`,
+  `feedback-smtp.us-east-1.amazonses.com`), and Resend's docs name `forge.rmta.net` as theirs. A
+  CNAME hands a sub-name to whoever owns the target, so check a target nobody recognises.
+- **The CNAMEs must stay "DNS only".** Cloudflare's form switches the orange proxy on by default
+  for a CNAME, and a proxied record never verifies at Resend. The toggle also moves down a few
+  pixels once a target is typed, so the first click missed it; read the form before Save.
+- **A resolver that was asked before the record existed says "nothing" for a few minutes.**
+  1.1.1.1 returned no SPF for `send` right after the save, because the earlier lookup of the then
+  missing name was still cached. 8.8.8.8 and the authoritative server had it.
+- **`p=none` only watches.** It blocks nothing, so mail we already send is unaffected. Tighten it
+  (`quarantine`) only once every sender (Resend, and whatever sends as `support@`) passes.
+- **The root SPF was the old Namecheap one.** Resend does not need it (its check runs on `send.`).
+  It was wrong for Email Routing and was fixed the same evening (entry below).
+- **Not done, on purpose:** custom SMTP in Supabase stays off until Resend shows the domain as
+  verified. That, and pressing "Verify" in Resend, are Uzair's.
+
+**Cloudflare members.** `sahulatcart2026@gmail.com` was invited with the **Administrator** role on
+the whole account (Fazal's choice when asked: everything except memberships and billing). Status
+Pending until the invite in that inbox is accepted. Fazal stays the only Super Administrator.
+
+## 2026-12-29 — Role email addresses on the domain, and a draft refund and cancellation policy
+
+Same branch and worktree as the two entries below (`feat/trial-15-days-plans`). Fazal asked for the
+refund and cancellation policy a payment provider wants to see, and for the website to stop showing
+`sahulatcart2026@gmail.com` in favour of addresses on the domain, set up in Cloudflare Email Routing.
+
+**Cloudflare (live, done in the dashboard, zone `sahulatcart.com`).** Six routing rules created, each
+"Send to an email" → `sahulatcart2026@gmail.com`, all Active: `support@`, `sales@`, `billing@`,
+`privacy@`, `legal@`, `abuse@`. The Gmail was already a verified destination. The five personal
+aliases (`fazal@`, `fazal.khan@`, `uzair@`, `ahmad@`, `ahsan.dar@`) and the catch-all (Drop,
+Disabled) were not touched. A test mail to `support@`, sent later the same evening from Fazal's own
+Gmail once he said to, shows as **Forwarded** in Email Routing's activity log about three minutes
+after it was sent. The log takes that long; two looks before it showed nothing. The shared inbox
+itself was not opened, so whether it landed in Inbox or Spam is not checked.
+
+- **The rule form picks the wrong destination if you click too early.** The destination box is a
+  search list. On the second rule the click landed before the list had filtered, and the form showed
+  `ahmadkhan222000@gmail.com`, a co-founder's inbox, for `sales@`. It was caught because every form
+  was read back before Save. After that: type the search, wait two seconds, pick, read, then save.
+- **The first rule showed "Destination address not found" in red** for a few seconds after saving.
+  A reload showed it Active. Not an error.
+- **SPF was wrong, and is fixed (same evening, once Fazal said to).** Email Routing → Settings
+  listed `v=spf1 include:_spf.mx.cloudflare.net ~all` as Missing and the old Namecheap record
+  (`include:spf.efwd.registrar-servers.com`) as Conflicting. Mail still arrived (MX and DKIM were
+  fine, 17 mails forwarded in a week) but could land in spam. The old TXT record was **edited in
+  place** on the DNS page to Cloudflare's value, rather than "Delete" plus "Add missing records":
+  one save, and never a moment with two SPF records or none. `dig` shows exactly one `v=spf1` at
+  the root and the Settings page shows no warning. Nothing sends as the root domain today (Resend
+  uses `send.`), so no sender lost its permission. Whoever later sends as `support@` from another
+  service adds that service's `include:` to this one record; a second SPF record breaks both.
+- **These addresses only receive.** Replying from the Gmail inbox still shows the Gmail address.
+  Sending as `support@` needs a sender (Gmail "Send mail as" with an SMTP service, or Resend, which
+  the backend already uses for alerts).
+
+**The site** (`site/`, 22 places in 10 pages; nothing in admin, backend or shared used the address):
+footers, About's details table, the homepage's JSON-LD and Support → `support@`; the demo form and
+its shown address → `sales@`; `privacy.html` and `data-deletion.html` → `privacy@`; `terms.html` →
+`legal@`; Support's abuse row → `abuse@`; Support gained a "Billing, refunds, cancelling a plan" row
+→ `billing@`. The footer's business-identity block that Meta checks keeps its name, address and
+phone to the letter; only the email in it changed. `pitch/build_deck.js` still prints the Gmail.
+
+- **The first replacement changed nothing, silently.** `perl -pi -e "s/$G/…/"` with
+  `G='sahulatcart2026@gmail\.com'`: inside the pattern Perl read `@gmail` as an array and matched
+  `sahulatcart2026\.com`, which is nowhere. The count of leftovers printed after it is what showed
+  it. Escape the `@` (`\@`) in a Perl pattern built by the shell.
+
+**`site/refund-policy.html` (new, a draft for the owner to approve).** It restates what the terms
+already bind us to (section 9: fees in advance, no refund for unused time or a Meta restriction;
+section 13: cancel any time, effective at the end of the paid period, 30 days to export data, prepaid
+fees returned if the service is discontinued) and adds what a provider's checklist asks for: a
+refund turnaround time and a complaints route with email, phone and time limits. The proposals that
+are new, and are Fazal's to confirm: refund a double payment, an overpayment, and a plan not
+switched on within 2 working days; claims within 30 days of paying; request confirmed in 1 working
+day, decided in 5, paid within 7 of approval; complaints answered in 7 working days; plan switched
+on "normally within 1 working day" of a confirmed payment; a yearly plan is not refunded for unused
+months. An HTML comment at the top of the page lists them. Linked from every footer, the pricing
+note (which said "Sab plans month-to-month", untrue beside the yearly toggle), Support and the
+terms' related pages, and added to `sitemap.xml` (11 URLs; CLAUDE.md said 9 when there were 10).
+
+- **The terms promise a cancel button that does not exist.** Section 13 says "You may cancel at any
+  time from your admin portal or by contacting us"; the Billing page has no such control. The policy
+  says email or phone. Either build the button or change the sentence (a terms change, so a new
+  version number).
+- **The policy describes card renewals that do not exist yet** ("if your plan renews by an automatic
+  card payment, cancel at least 1 working day before"). Today every period is an invoice paid by
+  bank transfer. The sentence is there for the provider's review; re-read it when the gateway is in.
+
+**Checked.** The policy page and the other ten were loaded from a local static server: no Gmail
+left, every page links to the policy, no broken in-page link, both JSON-LD blocks and the sitemap
+still parse, no sideways scroll at 375 px. The site changes go live when the branch is merged; until then the live
+site still shows the Gmail address.
+
+## 2026-12-29 — Analytics: charts of how the chats ended, sales by day, top products
+
+Same branch and worktree as the entry below (`feat/trial-15-days-plans`), same day. Fazal asked for
+"bar charts and pie charts to show how many the bot successfully closed, how many did not return, or
+how many sales it could not make", plus the basic reports a simple ERP has.
+
+**What the Analytics page shows now** (`admin/app/analytics/page.tsx`), for a period picked at the top
+(last 7 days, last 30 days, last 13 weeks; 30 by default):
+- **How the chats ended**: a donut of three parts with the count and share of each beside it. Sale
+  closed, Did not come back, Sale not made.
+- **Chats by day** (by week for 13 weeks): the same three, stacked columns.
+- **Sales**: orders placed, sales, collected, average order; sales by day as columns; the five top
+  products as ranked bars.
+- Bargaining and payment mix as before, now for the period. A table of the daily numbers at the bottom.
+
+**How a chat is counted** (`backend/src/lib/analytics.ts`, `buildReport()`, pure and tested):
+- *Sale closed*: the chat has an order placed in the period that was not cancelled or returned.
+- *Sale not made*: its orders in the period were all cancelled or returned, or the chat is with the
+  merchant (the bot handed it over, or the merchant took it) and no order came of it. The page says
+  how many of each.
+- *Did not come back*: no order, the bot still has the chat, and WhatsApp's 24-hour window has closed.
+- Still talking (window open, no order) is a number under the donut, not a slice.
+- Left out: a chat still in `greeting` (nobody asked about buying; on a Business-app number these are
+  the merchant's friends) and a chat in `completed` with no order in the period.
+
+**Backend.** `GET /api/v1/admin/analytics?days=7|30|91` moved out of `routes/admin.ts` into its own
+`routes/analytics.ts` (anything else is a 400). The old field names are all still in the answer, so
+a portal one deploy behind keeps working; a portal ahead of the backend shows "Analytics is being
+updated". No migration.
+
+**Things that went wrong or were nearly wrong:**
+- **The old route would have gone wrong silently at 1,000 orders.** It read every order of the shop in
+  one request, and Supabase returns at most 1,000 rows without saying so. `loadReport()` pages
+  (`.range()`, 1,000 at a time, up to 20,000). `FakeDb` had no `.range()`; it has one now, and a test
+  reads 1,203 chats to prove the second page is fetched.
+- **`last_message_at` is not "the buyer's last message".** It also moves when the merchant replies
+  from the portal or the phone. The buyer's own silence is `window_expires_at` (their last message
+  plus 24 hours), so "did not come back" goes by that. Found by reading the webhook, not by a test:
+  the first version used `last_message_at` and its tests passed.
+- **`FakeDb` does not check column names**, so every column `loadReport()` selects was compared by
+  hand with migrations 0001, 0003 and 0004.
+- **The all-time numbers are gone.** The page used to show totals since the shop opened; it now
+  shows a period, 13 weeks at most. My choice, to keep the reads bounded; say if all-time is wanted.
+- **Colour.** A grey slice for "did not come back" failed the colour-blindness check beside the teal
+  (the two read as one), so it is amber. The dark theme needed its own amber and red: the light
+  ones are too bright on navy. The six values are tokens (`--chart-won`, `--chart-quiet`,
+  `--chart-lost`, in both theme blocks) and were checked as sets; change them together.
+- **The first column chart made every bar a button**: 60 tab stops on one page. Now each plot is one
+  tab stop and the arrow keys step through the bars (a screen reader hears each one).
+- **`.card + .card` adds a top margin**, which pushed the second card of a `.grid-2` row 16px lower
+  than the first. One rule fixes it for every `.grid-2`, so the two cards on the console's shop page
+  line up now too.
+- A pie was asked for, so there is one, kept to three parts with the numbers written beside it. The
+  payment mix stays a bar.
+
+**Looked at** over a throwaway mock backend (never the real one): light and dark, 1440px and 375px
+wide, all three periods, an empty shop, a small shop, the hover numbers and the arrow keys. Two
+false alarms while looking: the browser pane refused a page while the dev server was still compiling
+(15 s), and the console showed 60 errors that were the Dashboard page choking on the mock's empty
+answer, not this page.
+
+**Checks:** root and admin typecheck clean; admin lint clean; admin build 24/24 pages; backend suite
+**55 files, 780 tests** (18 new: 15 for the report, 3 through the real server).
+
+**Not done, and worth doing next** (told to Fazal as suggestions): export to CSV, a daily summary,
+low-stock alerts, profit from `products.cost`, customer list with repeat buyers, courier booking.
+
+## 2026-12-29 — Trial is 15 days or 1,000 messages; Basic and Pro told apart; a link to Meta's payment page
+
+Branch `feat/trial-15-days-plans`, in the worktree `.claude/worktrees/pricing-trial` (off `origin/main`
+at PR #71; the main folder was two commits behind and holds another session's uncommitted notes).
+Fazal sent ten points on pricing and billing. Four were questions, answered in chat; this is what changed.
+
+**Pricing page (`site/pricing.html`).**
+- Trial: "Pehla mahina free" became "15 din ya 1,000 messages free, jo pehle ho" in the hero, the Basic
+  card and the three meta descriptions.
+- Basic lost "Analytics + daily summary" and "Team access"; it gained "CSV se bulk catalog import".
+- Pro is now: everything in Basic, team access (manager + staff), multiple WhatsApp numbers, priority
+  support. "Meta sync" and "Courier integrations" are gone. Pro stays "Coming soon".
+- Yearly Basic shows Rs 4,000 a month (was Rs 4,167).
+- **My reading, to confirm with Fazal:** point 3 said "we are not going to give analytics and daily
+  summary in pro". I took it as "do not advertise them at all". If it was dictation for "now going to
+  give them in Pro", it is one line on the Pro card. The portal's Analytics page exists for every shop
+  and was not touched; a daily summary was never built.
+
+**The trial in the app.** It was 30 days, with a 300-chat cap that sent new chats to the merchant.
+- `shared/src/plans.ts`: pilot is 15 days, `trialMessages: 1000`, and 1,000 chats (so the chat cap can
+  never end a trial before the message limit does).
+- `lib/billing.ts`: `settleTrial()` ends a trial whose days are over or whose messages are used;
+  `trialMessagesSent()` adds the meter's sent messages from the month the trial began. The job calls
+  `settleTrial()`, and so does `billingMode()`, so a trial ends at the buyer's next message and not up
+  to six hours later. The ending is the existing one: first invoice due, `past_due`, the bot hands new
+  chats over, the portal stays open.
+- Two callers can hit it at once (the job, two buyers), so "messages ran out" only pulls
+  `trial_ends_at` to now with a conditional UPDATE, the invoice is keyed on that stored date, and only
+  the caller whose UPDATE flips the status notifies. Before, the job notified whether or not its UPDATE
+  matched.
+- `GET /admin/billing` returns `trial: { messagesSent, messagesLimit }`; the Billing page shows it as a
+  meter and says "free until <date> or 1,000 messages sent, whichever comes first".
+- **A false sentence corrected:** the Billing page said the first invoice "arrives seven days before the
+  free pilot ends". It is created when the pilot ends; only a paid plan is invoiced seven days ahead.
+- **Shops on a trial today keep their end date** (read from production, read-only: four shops, ending
+  4 to 17 January 2027, the busiest at 14 sent messages). The 1,000-message limit applies to them too.
+  One of them is on plan `pro` while its status is `trial`, which is why the limit comes from
+  `PLANS.pilot`, not from the shop's plan.
+
+**Meta payment method.** Fazal asked for a way to add it later if the merchant skips it. Meta's docs
+(developers.facebook.com, checked today) say a Tech Provider's customer adds it in WhatsApp Manager
+(Overview, "Add payment method") or the Billing page; there is no popup we can open and no API. The
+WhatsApp card now has an "Add payment method on Meta" button to `https://business.facebook.com/billing_hub/`
+on a connected number and when the number is flagged for a missing payment method. A link that
+carries the account id is in no Meta doc I could find, so I did not invent one.
+
+**Found while answering, not changed.**
+- **Nobody can pay yet.** `PLATFORM_BANK_DETAILS` is still not set on Railway (names checked, no values
+  read), so an invoice says "bank details not set yet; contact support". `RESEND_API_KEY` and the
+  `VAPID_*` keys are also unset: billing notices reach the portal only.
+- Team access is not built: roles exist, but no route or page invites a manager or staff.
+- Several numbers per shop is not built: `connectWhatsApp()` disconnects the old number on a second connect.
+- Yearly billing is not built: every invoice is one month. The site's yearly toggle shows a price the
+  app cannot invoice; a yearly customer would be handled by hand.
+- Uzair's parked item (2026-12-28, "the bot stopping at 1,000 messages a month") is still open and is
+  not this change: this limit is for the trial only.
+
+**What went wrong on the way.**
+- **A worktree with `node_modules` linked to the main folder typechecks against the main folder's
+  `shared/dist`.** The first error was "Property 'trialMessages' does not exist" although the worktree's
+  `plans.ts` had it. `node_modules/@app/shared` points at `../../shared`, which, through the link, is
+  the main folder. Fix: make `node_modules` a real folder of links, with its own `@app/*` links. Any
+  earlier worktree run that changed nothing in `shared/` was unaffected.
+- `--maxWorkers=4` (the 2026-12-28 note) fails on this Mac with "options.minThreads and
+  options.maxThreads must not conflict", and a grep for the summary line then reads "no tests".
+  `npm run test -w @app/backend -- --hookTimeout=60000` passes.
+- `.plan li` is a flex row, so `<b>Free trial</b> — text` became two columns with "Free trial" wrapped
+  in a narrow one. The line is now inside one `<span>`.
+- The preview tool reads the main folder's `.claude/launch.json`, not the worktree's. The three
+  temporary entries went there and were reverted.
+- Three older tests assumed 30 days and 300 chats (`auth.test.ts`, `selling.test.ts`, the flow test).
+
+**Checked.** Root typecheck; **53 files, 762 tests** (five new; with the message count forced to 0,
+three of them fail); admin typecheck, lint clean, build 24/24. Looked at over a mock backend: the
+Billing page (trial line and meter), the WhatsApp card connected and flagged, no console errors. The
+pricing page on desktop, the yearly toggle (Rs 4,000 and Rs 10,000), and 375 px wide with no sideways
+scroll. **Not checked:** the real Meta Billing page behind the button (it needs a merchant's login).
+
 ## 2026-12-29 — Log in through the portal: supabase.co is unreachable on some mobile networks. Also: fonts in the repo
 
 Branch `feat/login-through-portal`. **Not deployed. After it is live, two email templates must be changed in

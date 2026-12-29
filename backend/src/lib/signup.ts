@@ -114,6 +114,6 @@ export async function bootstrapMerchant(
     if (code === 'SC002' || r.error?.message === 'email_in_use') return { conflict: 'email_in_use', error: 'A shop already uses this email. Sign in with it, or reset its password.' };
     return { error: 'could not create the shop' };
   }
-  await ensureTrial(db, row.merchant_id); // P7: 30 free days start now
+  await ensureTrial(db, row.merchant_id); // P7: the free trial starts now
   return { merchantId: row.merchant_id, role: row.role ?? 'owner' };
 }

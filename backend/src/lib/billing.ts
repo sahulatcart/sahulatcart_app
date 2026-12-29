@@ -21,6 +21,7 @@ export interface Subscription {
   current_period_start: string | null;
   current_period_end: string | null;
   requested_plan: Plan | null;
+  created_at?: string | null;
 }
 
 const DAY = 86_400_000;
@@ -73,13 +74,16 @@ export async function getSubscription(db: SupabaseClient, merchantId: string): P
 
 /** The orchestrator's one call per inbound message: may the bot still sell for this shop? */
 export async function billingMode(db: SupabaseClient, merchant: { id: string; status?: string | null; settings?: { botEnabled?: boolean } | null }): Promise<ReturnType<typeof botMode>> {
-  const sub = await getSubscription(db, merchant.id);
+  let sub = await getSubscription(db, merchant.id);
   if (!sub) return { mode: 'sell', reason: null };
+  // A trial that has used its messages ends here, at the next buyer's message, and not up to six
+  // hours later when the job runs: "whichever comes first" is what the pricing page promises.
+  if (sub.status === 'trial' && (await settleTrial(db, sub)).ended) sub = { ...sub, status: 'past_due' };
   if (sub.status === 'past_due' || sub.status === 'expired') return botMode(merchant, sub, 0);
   return botMode(merchant, sub, await conversationsThisMonth(db, merchant.id));
 }
 
-/** FR-P7.2: bootstrap gives every new shop a 30-day trial. Idempotent per merchant. */
+/** FR-P7.2: bootstrap gives every new shop the free trial (PLANS.pilot: its days, or its messages if they run out first). Idempotent per merchant. */
 export async function ensureTrial(db: SupabaseClient, merchantId: string, now: Date = new Date()): Promise<void> {
   const existing = await db.from('subscriptions').select('id').eq('merchant_id', merchantId).maybeSingle();
   if (existing.data) return;
@@ -109,9 +113,60 @@ async function createInvoice(db: SupabaseClient, sub: Subscription, from: string
 }
 
 /**
+ * WhatsApp messages the shop has sent since its trial began. The meter keeps one row per number per
+ * month, so this adds the months from the one the trial started in; a new shop sent nothing before
+ * its trial, which makes that the trial's own count. A failed read counts as 0: a database blip
+ * must never end somebody's trial.
+ */
+export async function trialMessagesSent(db: SupabaseClient, sub: Pick<Subscription, 'merchant_id' | 'created_at'>): Promise<number> {
+  let q = db.from('message_usage').select('outbound_count').eq('merchant_id', sub.merchant_id);
+  if (sub.created_at) q = q.gte('period_month', periodMonth(new Date(sub.created_at)));
+  const { data, error } = await q;
+  if (error) { logger.warn({ err: error.message, merchantId: sub.merchant_id }, 'trial message count failed'); return 0; }
+  return (data ?? []).reduce((n, r) => n + ((r as { outbound_count?: number }).outbound_count ?? 0), 0);
+}
+
+/**
+ * End a trial that is over: its days have passed, or the shop has sent PLANS.pilot.trialMessages
+ * messages first. Either way the ending is the same one: the first invoice is due and the bot hands
+ * new chats to the merchant until it is paid. The portal stays open; nothing is deleted.
+ *
+ * Called by the job and by billingMode() (a buyer's message), which can run at the same moment, so
+ * each step is one conditional UPDATE. Messages running out only pulls the end date to now; the
+ * invoice is keyed on that stored date (unique per subscription), and only the caller whose
+ * UPDATE flips the status tells the merchant.
+ */
+export async function settleTrial(db: SupabaseClient, sub: Subscription, now: Date = new Date()): Promise<{ ended: boolean; invoiceId: string | null }> {
+  const no = { ended: false, invoiceId: null };
+  if (sub.status !== 'trial' || !sub.trial_ends_at) return no;
+  const nowIso = now.toISOString();
+  let endsAt = sub.trial_ends_at;
+  let usedUp = false;
+  if (new Date(endsAt).getTime() > now.getTime()) {
+    const limit = PLANS.pilot.trialMessages;
+    if (!limit || (await trialMessagesSent(db, sub)) < limit) return no;
+    const moved = await db.from('subscriptions').update({ trial_ends_at: nowIso, updated_at: nowIso }).eq('id', sub.id).eq('status', 'trial').gt('trial_ends_at', nowIso).select('id').maybeSingle();
+    if (!moved.data) return no; // another caller is ending it, or already has
+    endsAt = nowIso;
+    usedUp = true;
+  }
+  const inv = await createInvoice(db, sub, endsAt);
+  const won = await db.from('subscriptions').update({ status: 'past_due', updated_at: nowIso }).eq('id', sub.id).eq('status', 'trial').select('id').maybeSingle();
+  if (!won.data) return no;
+  const n = PLANS.pilot.trialMessages.toLocaleString('en-PK');
+  await notify(db, sub.merchant_id, {
+    type: 'system',
+    title: usedUp ? `Your free pilot has ended: ${n} messages used` : 'Your free pilot has ended',
+    body: 'The bot now hands every new chat to you until the first invoice is paid. Your customers\' messages are still stored and you can reply by hand. Open Billing to pay.',
+    data: { action: 'trial_ended', invoiceId: inv, why: usedUp ? 'messages' : 'days' },
+  });
+  return { ended: true, invoiceId: inv };
+}
+
+/**
  * The daily billing pass (FR-P7.3, P7.6, P7.7). Idempotent: every step is keyed on a column it sets.
  *  - trial ending in 7 days → one notice (and email through notify()).
- *  - trial over → past_due, first invoice due.
+ *  - trial over (its days, or its messages first: settleTrial) → past_due, first invoice due.
  *  - active, period ending in 7 days → next invoice due.
  *  - active, period over by 7 days with the invoice still due → past_due.
  */
@@ -122,15 +177,13 @@ export async function runBillingJob(db: SupabaseClient, now: Date = new Date()):
   const { data } = await db.from('subscriptions').select('*').in('status', ['trial', 'active']);
   for (const sub of (data ?? []) as Subscription[]) {
     if (sub.status === 'trial' && sub.trial_ends_at) {
-      if (sub.trial_ends_at <= nowIso) {
-        const inv = await createInvoice(db, sub, sub.trial_ends_at);
-        await db.from('subscriptions').update({ status: 'past_due', updated_at: nowIso }).eq('id', sub.id).eq('status', 'trial');
-        await notify(db, sub.merchant_id, { type: 'system', title: 'Your free pilot has ended', body: 'The bot now hands every new chat to you until the first invoice is paid. Your customers\' messages are still stored and you can reply by hand. Open Billing to pay.', data: { action: 'trial_ended', invoiceId: inv } });
+      const r = await settleTrial(db, sub, now);
+      if (r.ended) {
         out.pastDue.push(sub.id);
-        if (inv) out.invoiced.push(inv);
-      } else if (sub.trial_ends_at <= soon && !sub.trial_warned_at) {
+        if (r.invoiceId) out.invoiced.push(r.invoiceId);
+      } else if (sub.trial_ends_at > nowIso && sub.trial_ends_at <= soon && !sub.trial_warned_at) {
         await db.from('subscriptions').update({ trial_warned_at: nowIso }).eq('id', sub.id).is('trial_warned_at', null);
-        await notify(db, sub.merchant_id, { type: 'system', title: `Your free pilot ends on ${day(sub.trial_ends_at)}`, body: `After that the bot hands new chats to you until the ${PLANS[paidPlan(sub.plan)].label} plan (${rs(planPricePaisa(paidPlan(sub.plan)))} a month) is paid. Nothing is deleted.`, data: { action: 'trial_ending' } });
+        await notify(db, sub.merchant_id, { type: 'system', title: `Your free pilot ends on ${day(sub.trial_ends_at)}`, body: `It ends sooner if the shop sends ${PLANS.pilot.trialMessages.toLocaleString('en-PK')} messages before that day. After that the bot hands new chats to you until the ${PLANS[paidPlan(sub.plan)].label} plan (${rs(planPricePaisa(paidPlan(sub.plan)))} a month) is paid. Nothing is deleted.`, data: { action: 'trial_ending' } });
         out.warned.push(sub.id);
       }
       continue;

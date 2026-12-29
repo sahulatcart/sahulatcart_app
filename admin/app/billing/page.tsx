@@ -11,6 +11,7 @@ interface Billing {
   plan: 'pilot' | 'basic' | 'pro';
   subscription: { status: string; trialEndsAt: string | null; currentPeriodStart: string | null; currentPeriodEnd: string | null; requestedPlan: string | null } | null;
   limits: { conversations: number };
+  trial?: { messagesSent: number; messagesLimit: number } | null;
   usage: { month: string; conversations: number; outbound: number; freeQuota: number };
   mode: 'sell' | 'handoff' | 'off';
   reason: 'suspended' | 'bot_off' | 'past_due' | 'limit' | null;
@@ -84,9 +85,10 @@ export default function BillingPage() {
           </div>
           <div className="hint">
             {plan.pricePaisa ? `${rs(plan.pricePaisa)} a month` : 'Free'} · up to {plan.conversations.toLocaleString('en-PK')} conversations a month
-            {s?.status === 'trial' && s.trialEndsAt && <> · free until {dt(s.trialEndsAt)}</>}
+            {s?.status === 'trial' && s.trialEndsAt && <> · free until {dt(s.trialEndsAt)}{b.trial ? ` or ${b.trial.messagesLimit.toLocaleString('en-PK')} messages sent, whichever comes first` : ''}</>}
             {s?.status === 'active' && s.currentPeriodEnd && <> · paid until {dt(s.currentPeriodEnd)}</>}
           </div>
+          {s?.status === 'trial' && b.trial && <Meter label="Free pilot: messages sent" used={b.trial.messagesSent} limit={b.trial.messagesLimit} />}
           <Meter label={`Conversations in ${b.usage.month}`} used={b.usage.conversations} limit={b.limits.conversations} />
           <Meter label="WhatsApp messages sent (free allowance)" used={b.usage.outbound} limit={b.usage.freeQuota} />
           <div className="divider" />
@@ -110,7 +112,7 @@ export default function BillingPage() {
 
       <div className="card mt-3">
         <div className="card-head"><div><h2>Invoices</h2><div className="desc">{due.length ? `${due.length} due` : 'Nothing due'}</div></div></div>
-        {b.invoices.length === 0 ? <div className="pad hint">No invoices yet. Your first one arrives seven days before the free pilot ends.</div> : (
+        {b.invoices.length === 0 ? <div className="pad hint">No invoices yet. Your first one arrives when the free pilot ends.</div> : (
           <div className="table-wrap">
             <table>
               <thead><tr><th>Period</th><th>Plan</th><th className="num">Amount</th><th>Status</th><th>Transfer reference</th></tr></thead>

@@ -64,6 +64,12 @@
   --agent-bubble: var(--color-forest); /* the merchant's own replies in the inbox */
   --toast-bg: var(--color-navy);
   --chart-2: var(--color-forest);
+  /* Charts. The three outcome colours were checked as a set for colour-blind readers on this
+     surface (2026-12-29); the dark block has its own steps. Change them together, never one. */
+  --chart-1: var(--color-teal);
+  --chart-won: var(--color-teal);
+  --chart-quiet: #F2A600;
+  --chart-lost: #EC4647;
 
   --ring: 0 0 0 3px rgba(36, 158, 135, .35);
   --shadow-sm: 0 1px 2px rgba(10, 13, 19, .05);
@@ -122,6 +128,10 @@
   --agent-bubble: #1D6B33;
   --toast-bg: #1F2533;
   --chart-2: var(--color-mint);
+  --chart-1: var(--color-teal);
+  --chart-won: var(--color-teal);
+  --chart-quiet: #C69500;
+  --chart-lost: #E23B40;
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
   --shadow-md: 0 6px 16px -6px rgba(0, 0, 0, .55);
@@ -266,6 +276,7 @@ p { margin: 0; }
 .split { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .split > * > .card + .card { margin-top: 16px; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.grid-2 > .card + .card { margin-top: 0; } /* side by side, the grid's gap is the space between them */
 @media (max-width: 960px) { .split, .grid-2 { grid-template-columns: minmax(0, 1fr); } }
 
 /* ── KPI stats ─────────────────────────────────────────────── */
@@ -498,8 +509,53 @@ input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; m
 /* ── Bars (analytics mix) ──────────────────────────────────── */
 .bar { display: flex; height: 10px; border-radius: var(--r-full); overflow: hidden; background: var(--surface-2); }
 .bar > span { display: block; height: 100%; }
-.legend { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 12px; font-size: 13px; color: var(--ink-2); }
+.legend { display: flex; gap: 6px 18px; flex-wrap: wrap; margin-top: 12px; font-size: 13px; color: var(--ink-2); }
 .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 7px; vertical-align: -1px; }
+
+/* ── Charts (components/Charts.tsx) ────────────────────────── */
+.is-loading { opacity: .55; transition: opacity var(--t) var(--ease); }
+/* Donut: the parts are strokes of one circle, the total sits in the hole, the names beside it. */
+.donut-wrap { display: flex; align-items: center; gap: 8px 28px; flex-wrap: wrap; }
+.donut { width: 168px; height: 168px; flex: none; margin: 0 auto; }
+.donut circle { transition: opacity var(--t-fast) var(--ease); }
+.donut circle.dim { opacity: .3; }
+.donut-n { font-size: 21px; font-weight: 600; fill: var(--ink); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.donut-k { font-size: 8.5px; font-weight: 600; fill: var(--muted); letter-spacing: .08em; text-transform: uppercase; }
+.donut-legend { list-style: none; margin: 0; padding: 0; flex: 1 1 230px; min-width: 0; }
+.donut-legend li { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: var(--r-sm); font-size: 14px; }
+.donut-legend li.on { background: var(--surface-2); }
+.donut-legend .sw { width: 10px; height: 10px; border-radius: 3px; flex: none; margin-top: 6px; }
+.donut-legend .donut-name { flex: 1 1 0; min-width: 0; }
+.donut-legend .pct { min-width: 40px; text-align: right; }
+/* Columns: a plot 180px tall with hairline grid lines behind it; the baseline is the first line. */
+.chart { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 180px auto; gap: 6px 8px; margin-top: 8px; }
+.chart-y { display: flex; flex-direction: column; justify-content: space-between; margin: -8px 0; text-align: right; font-size: 11.5px; line-height: 16px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chart-plot { position: relative; border-radius: var(--r-xs); }
+.chart-plot:focus-visible { outline: none; box-shadow: var(--ring); }
+.chart-grid i { position: absolute; left: 0; right: 0; border-top: 1px solid var(--border); }
+.chart-grid i:first-child { border-top-color: var(--border-strong); }
+.chart-cols { position: absolute; inset: 0; display: flex; gap: 2px; }
+.chart-col { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; justify-content: center; }
+.chart-col.on { background: var(--surface-2); }
+.chart-stack { width: 100%; max-width: 24px; display: flex; flex-direction: column-reverse; gap: 2px; border-radius: 4px 4px 0 0; overflow: hidden; }
+.chart-seg { display: block; flex: 0 1 0; min-height: 2px; }
+.chart-x { grid-column: 2; display: flex; gap: 2px; font-size: 11.5px; line-height: 16px; color: var(--muted); }
+.chart-x span { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; white-space: nowrap; }
+.chart-tip { position: absolute; z-index: 5; display: grid; gap: 3px; padding: 8px 10px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-sm); box-shadow: var(--shadow-md); font-size: 12.5px; line-height: 1.4; color: var(--ink-2); white-space: nowrap; text-align: left; pointer-events: none; }
+.chart-tip.from-left { left: 50%; }
+.chart-tip.from-right { right: 50%; }
+.chart-tip .tip-title { color: var(--muted); }
+.chart-tip .tip-row { display: flex; align-items: center; gap: 7px; }
+.chart-tip .tip-row i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+.chart-tip .tip-row b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Ranked bars: the name above, the bar from the left edge, the number at the bar's end. */
+.rank { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.rank-name { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 5px; font-size: 14px; }
+.rank-name .strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-name .hint { flex: none; }
+.rank-bar { display: flex; align-items: center; gap: 8px; }
+.rank-bar > span { height: 14px; min-width: 2px; background: var(--chart-1); border-radius: 0 4px 4px 0; }
+.rank-bar > b { font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; }
 
 /* ── Utility ───────────────────────────────────────────────── */
 .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }

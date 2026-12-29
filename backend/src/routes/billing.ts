@@ -4,7 +4,7 @@ import { PLANS } from '@app/shared';
 import { loadConfig } from '../config';
 import { getServiceClient } from '../lib/supabase';
 import { forbid, isManager, requireMerchant } from '../lib/auth';
-import { botMode, conversationsThisMonth, getSubscription, isPlan, planPricePaisa } from '../lib/billing';
+import { botMode, conversationsThisMonth, getSubscription, isPlan, planPricePaisa, trialMessagesSent } from '../lib/billing';
 import { getUsage } from '../lib/usage';
 import { notifyPlatform } from '../lib/notify';
 
@@ -24,10 +24,13 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, status, reference, claimed_at, paid_at, created_at').eq('merchant_id', mid).order('period_start', { ascending: false }).limit(24),
     ]);
     const plan = sub?.plan ?? (m.data?.plan as 'pilot' | 'basic' | 'pro' | undefined) ?? 'pilot';
+    // The free trial ends at its date or at its message limit, whichever comes first; the page shows both.
+    const trial = sub?.status === 'trial' ? { messagesSent: await trialMessagesSent(db, sub), messagesLimit: PLANS.pilot.trialMessages } : null;
     return reply.send({
       plan,
       subscription: sub ? { status: sub.status, trialEndsAt: sub.trial_ends_at, currentPeriodStart: sub.current_period_start, currentPeriodEnd: sub.current_period_end, requestedPlan: sub.requested_plan } : null,
       limits: { conversations: PLANS[plan].conversations },
+      trial,
       usage: { month: usage.month, conversations: convs, outbound: usage.outbound, freeQuota: usage.freeQuota },
       ...botMode(m.data ?? {}, sub, convs),
       invoices: invoices.data ?? [],
