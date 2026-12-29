@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **55 files, 780 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **55 files, 786 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -186,7 +186,7 @@ Nothing Meta was told we received may be lost:
 - **One at a time per buyer.** [lib/keyed-queue.ts](backend/src/lib/keyed-queue.ts) `serialize()` keys on
   merchant + sender, so a burst ("hi", "ye kitne ka?") can't race over one conversation's state. It is
   in-process: correct while the backend runs as **one instance**; more replicas need a DB lock instead.
-  So are the admin-token lockout and the rate-limit store (P6). Railway exposes `RAILWAY_REPLICA_ID`
+  So are the admin-token lockout, the rate-limit store (P6) and the remembered logins (`lib/auth.ts`). Railway exposes `RAILWAY_REPLICA_ID`
   but no count, so the boot only warns when the id is present; a second replica needs all three
   moved to Postgres (advisory locks / a counter table) or Redis first.
 - **Replay.** `startReplaySweeper()` re-runs messages left `received` for 5–60 minutes (a crash or
@@ -829,7 +829,12 @@ Rules that are easy to break:
   and login 10/min per IP, WhatsApp connect 5/min, everything else 300/min per shop (per IP before
   login); the webhook and health routes are exempt. A 429 is `{ error: { code: 'RATE_LIMITED' } }`.
   `authenticate()` in `lib/auth.ts` is memoised per request so the limiter and the route gate share
-  one lookup. The admin-token lockout is **per IP** (`isAdminToken(tok, req.ip)`); `trustProxy` is
+  one lookup. **A checked login is remembered for a minute** (since 2026-12-29): the check is three trips
+  to Supabase in a row and every request paid them. A write that changes who may do what (suspension,
+  platform admins; a future staff page) must call `forgetLogins()` so it takes effect at once; a change
+  made directly in the database takes up to a minute. Refusals and `no_membership` are never remembered,
+  nor is a token without an `exp`, which is why the tests' `jwt.x.sig` tokens are looked up every time.
+  The admin-token lockout is **per IP** (`isAdminToken(tok, req.ip)`); `trustProxy` is
   on so `req.ip` is Railway's first forwarded hop.
 - **Sentry** (P6): `SENTRY_DSN` (backend) and `NEXT_PUBLIC_SENTRY_DSN` (admin, baked at build);
   empty means off. Bodies, cookies, query strings and user info are never sent (`dataCollection`

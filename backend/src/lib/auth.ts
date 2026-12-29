@@ -152,6 +152,42 @@ async function jwtAuthn(token: string): Promise<Authn> {
   };
 }
 
+// A checked login is remembered for a minute: the check is three trips to Supabase, one after another, and
+// every request of every page paid them. Concurrent requests share the one check in flight. Only a login
+// that opened something is kept: a refusal is checked again, and so is "no shop yet", because the next
+// request may come right after the shop was created. In-process, like the limits above: one instance only.
+const LOGIN_TTL_MS = 60_000;
+const logins = new Map<string, { until: number; authn: Promise<Authn> }>();
+
+/**
+ * Drop every remembered login. Call it after any write that changes who may do what (suspending a shop,
+ * adding or removing a platform admin), so it takes effect at once. A change made directly in the
+ * database, a password change and a sign-out elsewhere take up to a minute.
+ */
+export const forgetLogins = (): void => logins.clear();
+
+/** When the token itself ends (`exp`), in ms. 0 when it does not say, so it is never remembered. */
+function tokenEnds(token: string): number {
+  try {
+    const { exp } = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()) as { exp?: unknown };
+    return typeof exp === 'number' ? exp * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function rememberedAuthn(token: string): Promise<Authn> {
+  const now = Date.now();
+  const hit = logins.get(token);
+  if (hit && hit.until > now) return hit.authn;
+  if (logins.size > 1_000) for (const [k, v] of logins) if (v.until <= now) logins.delete(k);
+  const entry = { until: Math.min(now + LOGIN_TTL_MS, tokenEnds(token)), authn: jwtAuthn(token) };
+  logins.set(token, entry);
+  const drop = (): void => { if (logins.get(token) === entry) logins.delete(token); };
+  entry.authn.then((a) => { if (a.kind !== 'ctx' && a.kind !== 'platform') drop(); }, drop);
+  return entry.authn;
+}
+
 // Memoised per request: the rate limiter (P6) asks who is calling before the route's own gate does.
 const authnCache = new WeakMap<FastifyRequest, Promise<Authn>>();
 export function authenticate(req: FastifyRequest): Promise<Authn> {
@@ -162,7 +198,7 @@ export function authenticate(req: FastifyRequest): Promise<Authn> {
 
 async function authenticateOnce(req: FastifyRequest): Promise<Authn> {
   const jwt = bearerJwt(req);
-  if (jwt) return jwtAuthn(jwt);
+  if (jwt) return rememberedAuthn(jwt);
   const authz = req.headers.authorization;
   const bearer = authz?.startsWith('Bearer ') ? authz.slice(7).trim() : null;
   const ctx = isAdminToken(bearer ?? req.headers['x-admin-token'], req.ip) ? await adminCtx() : null;

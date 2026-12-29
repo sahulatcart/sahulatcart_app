@@ -1,8 +1,9 @@
 // M6: the platform console and suspension, through the real HTTP routes (app.inject) over FakeDb.
 // Supabase auth is mocked with a table of known test tokens; the pilot admin token is set too.
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { FakeDb } from '../test-support/fake-db';
+import { forgetLogins } from '../lib/auth';
 
 vi.hoisted(() => {
   process.env.ADMIN_API_TOKEN = 'pilot-admin-token-for-tests';
@@ -10,6 +11,7 @@ vi.hoisted(() => {
 });
 
 const fake = { db: new FakeDb() };
+const checks = { n: 0 }; // how often Supabase was asked who a token belongs to
 const USERS: Record<string, { id: string; email: string; email_confirmed_at: string | null; user_metadata: Record<string, unknown> }> = {
   'jwt.fazal.sig': { id: 'user-fazal', email: 'fazal@sahulatcart.com', email_confirmed_at: '2026-10-13T10:00:00Z', user_metadata: {} },
   // F2: invited by email, no auth user bound yet
@@ -24,6 +26,7 @@ vi.mock('../lib/supabase', () => ({
   getAnonClient: () => ({
     auth: {
       getUser: async (token: string) => {
+        checks.n++;
         const u = USERS[token];
         return u ? { data: { user: u }, error: null } : { data: { user: null }, error: { message: 'invalid JWT' } };
       },
@@ -198,5 +201,75 @@ describe('invited admins (F2): bound at the first confirmed login', () => {
     expect(r.json().error.code).toBe('PLATFORM_ADMIN');
     expect(fake.db.rows('merchants')).toHaveLength(2);
     expect(fake.db.rows('platform_admins').find((a) => a.id === 'PA-invited')!.auth_user_id).toBe('user-invited');
+  });
+});
+
+describe('a checked login is remembered for a minute', () => {
+  // Like a real one, the token says when it ends; the table's 'jwt.x.sig' tokens do not, so they are never remembered.
+  const token = (name: string, seconds = 3600): string => {
+    const t = `h.${Buffer.from(JSON.stringify({ name, exp: Math.floor(Date.now() / 1000) + seconds })).toString('base64url')}.sig`;
+    const known = USERS[`jwt.${name}.sig`];
+    if (known) USERS[t] = known;
+    return t;
+  };
+  const get = (t: string, url = '/api/v1/admin/orders') => app.inject({ method: 'GET', url, headers: jwt(t) });
+  const later = (ms: number) => { const at = Date.now() + ms; vi.spyOn(Date, 'now').mockReturnValue(at); };
+  beforeEach(() => { forgetLogins(); checks.n = 0; });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('one check serves a page that asks for five things at once, and the next click', async () => {
+    const t = token('owner');
+    const page = await Promise.all([1, 2, 3, 4, 5].map(() => get(t)));
+    expect(page.map((r) => r.statusCode)).toEqual([200, 200, 200, 200, 200]);
+    expect((await get(t)).statusCode).toBe(200);
+    expect(checks.n).toBe(1);
+  });
+
+  it('checks again after a minute, so a member removed in the database is out by then', async () => {
+    const t = token('staff');
+    expect((await get(t)).statusCode).toBe(200);
+    fake.db.rows('merchant_users').find((r) => r.id === 'MU2')!.is_active = false;
+    later(61_000);
+    expect((await get(t)).statusCode).toBe(401);
+    expect(checks.n).toBe(2);
+  });
+
+  it('never outlives the token itself', async () => {
+    const t = token('owner', 10);
+    expect((await get(t)).statusCode).toBe(200);
+    delete USERS[t]; // Supabase refuses it from now on
+    later(11_000);
+    expect((await get(t)).statusCode).toBe(401);
+  });
+
+  it('suspending a shop and lifting it work at once, not a minute later', async () => {
+    const [owner, admin] = [token('owner'), token('fazal')];
+    expect((await get(owner)).statusCode).toBe(200);
+    await app.inject({ method: 'POST', url: '/api/v1/platform/merchants/M1/suspend', headers: jwt(admin), payload: { reason: 'unpaid' } });
+    expect((await get(owner)).json().error.code).toBe('merchant_suspended');
+    await app.inject({ method: 'POST', url: '/api/v1/platform/merchants/M1/unsuspend', headers: jwt(admin) });
+    expect((await get(owner)).statusCode).toBe(200);
+  });
+
+  it('a removed platform admin is out at once, and an added one is in at once', async () => {
+    const [both, admin] = [token('adminowner'), token('fazal')];
+    expect((await get(both, '/api/v1/platform/me')).statusCode).toBe(200);
+    const row = fake.db.rows('platform_admins').find((r) => r.email === 'both@sahulatcart.com')!;
+    expect((await app.inject({ method: 'DELETE', url: `/api/v1/platform/admins/${row.id as string}`, headers: jwt(admin) })).statusCode).toBe(200);
+    expect((await get(both, '/api/v1/platform/me')).statusCode).toBe(403);
+    expect((await app.inject({ method: 'POST', url: '/api/v1/platform/admins', headers: jwt(admin), payload: { email: 'both@sahulatcart.com' } })).statusCode).toBe(200);
+    expect((await get(both, '/api/v1/platform/me')).statusCode).toBe(200);
+  });
+
+  it('does not remember a refusal or "no shop yet"', async () => {
+    const t = token('invited');
+    fake.db.rows('platform_admins').find((r) => r.id === 'PA-invited')!.is_active = false;
+    expect((await get(t)).json().error.code).toBe('no_membership');
+    fake.db.add('merchant_users', { id: 'MU9', merchant_id: 'M2', auth_user_id: 'user-invited', email: 'invited@sahulatcart.com', role: 'owner', is_active: true });
+    expect((await get(t)).statusCode).toBe(200);
+    const unknown = token('nobody');
+    expect((await get(unknown)).statusCode).toBe(401);
+    USERS[unknown] = USERS['jwt.owner.sig']!;
+    expect((await get(unknown)).statusCode).toBe(200);
   });
 });
