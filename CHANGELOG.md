@@ -2,6 +2,44 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-29 — A checked login is remembered for a minute (not deployed)
+
+Branch `feat/remember-login`. Backend only: `lib/auth.ts` and four one-line calls in the platform routes.
+
+**Why.** Every request asked Supabase who the token belongs to, then read the membership, then the
+platform admins (twice for someone who is not one). That is three trips in a row before the page's own query, on
+every request of every page. After today's move to Singapore a trip is about 0.11 s, so roughly 0.3 s of each
+request. Now one check serves a page's concurrent requests and everything else for the next minute.
+
+- **Suspending a shop, lifting it, and adding or removing a platform admin still work at once**: those four writes
+  call `forgetLogins()`. The first plan accepted a one-minute delay there; it was not needed.
+- **Up to a minute late:** a staff member switched off directly in the database (there is no staff page yet), a
+  password change, and a sign-out on another device.
+- **Never remembered:** a refusal, "no shop yet" (the next request may come right after the shop is created), and
+  anything past the token's own end.
+- In memory, so one instance only, like the message queue and the rate limits.
+
+**Checked.** Six new tests in `routes/platform.test.ts`; with `forgetLogins()` made to do nothing, the two about
+instant effect fail, as they should. Whole backend suite and typecheck.
+**Not measured yet:** the real saving. Time a signed-in page before and after the deploy.
+
+## 2026-12-29 — Sign-up and password-reset emails go through Resend (live since 19:26 PKT; no real email seen yet)
+
+Dashboards only, no code, with Uzair. Until today Supabase sent these from its own test mailer, which reaches only
+members of our Supabase team, two an hour. **So no merchant outside the team could confirm a sign-up or reset
+a password.** Found on 11-12 and left open since.
+
+- Resend account under the company Google login; `sahulatcart.com` verified, region North Virginia.
+  **The form preselects Tokyo;** the privacy policy says USA for Resend. Click and open tracking are off:
+  click tracking rewrites links, the login links included.
+- Supabase, Authentication, Emails: custom SMTP on (`smtp.resend.com`, 465, user `resend`, sender
+  `noreply@sahulatcart.com`); limit now 30 an hour. Uzair created the key and typed it in; it is not in this repo.
+  **Chrome filled an old username and password into that form by itself;** clear both before saving.
+- The two templates link to the portal (db/README.md, "Auth emails"). They could not be edited before SMTP was on.
+- **Open:** Fazal tests a real sign-up and a real reset. `RESEND_API_KEY` is still not on Railway, so order
+  alerts by email stay off. The privacy policy's Resend row names only order alerts, and its Railway row still
+  says USA although the servers are in Singapore since today: both need the owner's OK on the wording.
+
 ## 2026-12-29 — DNS records for sending mail through Resend, and a second Cloudflare login (live)
 
 Uzair asked Fazal for four DNS records on `sahulatcart.com`, so that Resend can send sign-up and
@@ -264,8 +302,8 @@ scroll. **Not checked:** the real Meta Billing page behind the button (it needs 
 
 ## 2026-12-29 — Log in through the portal: supabase.co is unreachable on some mobile networks. Also: fonts in the repo
 
-Branch `feat/login-through-portal`. **Not deployed. After it is live, two email templates must be changed in
-Supabase** (db/README.md, "Auth emails"); until then those two emails still open `supabase.co`.
+Branch `feat/login-through-portal`. **Live since 18:33 PKT, PR #73.** The two email templates in Supabase
+(db/README.md, "Auth emails") were changed the same evening, entry above.
 
 **The problem.** On a Jazz line (2026-12-05) the connection to our Supabase address never opened, while the
 portal itself loaded. The portal's login, session renewal, email links and pictures went from the browser

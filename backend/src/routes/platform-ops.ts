@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { getServiceClient } from '../lib/supabase';
-import { requirePlatformAdmin } from '../lib/auth';
+import { forgetLogins, requirePlatformAdmin } from '../lib/auth';
 import { _resetSignupGateCache, signupGate } from '../lib/signup';
 
 /**
@@ -103,6 +103,7 @@ export async function platformOpsRoutes(app: FastifyInstance): Promise<void> {
       if (error || !data) return reply.code(500).send({ error: { code: 'DB', message: 'could not add the admin' } });
       id = data.id as string;
     }
+    forgetLogins();
     await db.from('audit_log').insert({ merchant_id: null, actor: 'platform', user_id: by, action: 'platform_admin_added', entity: 'platform_admin', entity_id: id, diff: { email, reactivated } });
     return reply.send({ ok: true, id, reactivated });
   });
@@ -117,6 +118,7 @@ export async function platformOpsRoutes(app: FastifyInstance): Promise<void> {
     const active = await db.from('platform_admins').select('id', { count: 'exact', head: true }).eq('is_active', true);
     if ((active.count ?? 0) <= 1) return reply.code(409).send({ error: { code: 'last_admin', message: 'The last platform admin cannot be removed' } });
     await db.from('platform_admins').update({ is_active: false, updated_at: new Date().toISOString() }).eq('id', id);
+    forgetLogins();
     await db.from('audit_log').insert({ merchant_id: null, actor: 'platform', user_id: me, action: 'platform_admin_removed', entity: 'platform_admin', entity_id: id, diff: { email: row.email } });
     return reply.send({ ok: true });
   });
