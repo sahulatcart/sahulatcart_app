@@ -1,7 +1,7 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { Copy, ExternalLink, Globe, Lock, OctagonPause, Save } from 'lucide-react';
+import { Copy, ExternalLink, Globe, Lock, OctagonPause, Save, Send } from 'lucide-react';
 import { api, apiError, apiJson } from '../lib/api';
 import { useSiteUrl } from './AuthLayout';
 import { ConfirmDialog } from './Dialog';
@@ -29,6 +29,84 @@ function TestLink({ shopId }: { shopId: string }) {
   return <a className="link" href={`${useSiteUrl()}/chat-test.html?shop=${shopId}`} target="_blank" rel="noreferrer"><ExternalLink size={14} aria-hidden /> Open the test page</a>;
 }
 
+const B = ({ children }: { children: ReactNode }) => <strong className="ink-2">{children}</strong>;
+
+/** Where the line goes on each kind of website. Button names are from each platform's own help pages, read 2026-12-30; they do change. */
+const PLACES: { id: string; name: string; open?: { label: string; href: (site: string) => string }; steps: ReactNode[]; note: ReactNode }[] = [
+  {
+    id: 'shopify', name: 'Shopify', open: { label: 'Open my Shopify themes', href: () => 'https://admin.shopify.com/themes' },
+    steps: [
+      <>In Shopify, open <B>Online Store</B>.</>,
+      <>Click the three dots beside your theme. Choose <B>Duplicate</B> first, so you have a copy to go back to.</>,
+      <>Click the three dots of your live theme again and choose <B>Edit code</B>.</>,
+      <>In the <B>layout</B> folder, open <B>theme.liquid</B> and go to the end of the file.</>,
+      <>Paste your line just above <span className="mono">&lt;/body&gt;</span> and click <B>Save</B>.</>,
+    ],
+    note: 'If you change to a new theme later, paste the line there again.',
+  },
+  {
+    id: 'wordpress', name: 'WordPress', open: { label: 'Open my WordPress', href: (site) => `https://${site}/wp-admin/` },
+    steps: [
+      <>In WordPress, open <B>Plugins</B> and add a new one. Search for <B>WPCode</B>, then install and activate it. It is free.</>,
+      <>In the left menu, open <B>Code Snippets</B>, then <B>Header &amp; Footer</B>.</>,
+      <>Paste your line in the <B>Footer</B> box and click <B>Save Changes</B>.</>,
+    ],
+    note: 'No Code Snippets in the menu? Look under Settings, then Header & Footer. A free WordPress.com website cannot add plugins; it needs a paid plan.',
+  },
+  {
+    id: 'wix', name: 'Wix', open: { label: 'Open my Wix', href: () => 'https://manage.wix.com/' },
+    steps: [
+      <>In your Wix dashboard, open <B>Settings</B>, then <B>Custom Code</B> (under Development &amp; integrations).</>,
+      <>Click <B>+ Add Custom Code</B> and paste your line.</>,
+      <>Choose <B>All pages</B>, and place the code in <B>Body – end</B>.</>,
+      <>Click <B>Apply</B>.</>,
+    ],
+    note: 'Your Wix website must be published and have its own domain. If you change the domain later, add the line again.',
+  },
+  {
+    id: 'other', name: 'Something else',
+    steps: [
+      <>Send the line to the person who made your website, with the button above.</>,
+      <>They paste it on every page, just above <span className="mono">&lt;/body&gt;</span>. It takes a few minutes.</>,
+    ],
+    note: 'Not sure what your website is made with? The person who made it will know.',
+  },
+];
+
+/** Pick the kind of website, get the line and the steps for it. The choice is not saved: it is only needed once. */
+function PasteGuide({ line, site }: { line: string; site: string }) {
+  const toast = useToast();
+  const [picked, setPicked] = useState<string | null>(null);
+  const place = PLACES.find((p) => p.id === picked);
+  const message = `Please add this line to every page of ${site}, just above </body>:\n\n${line}\n\nIt adds our chat bot to the website.`;
+  return (
+    <div className="mt-2">
+      <div className="strong" id="web-made-with">2. What is your website made with?</div>
+      <div className="row mt-1" role="group" aria-labelledby="web-made-with">
+        {PLACES.map((p) => <button key={p.id} type="button" className="chip" aria-pressed={picked === p.id} onClick={() => setPicked(p.id)}>{p.name}</button>)}
+      </div>
+      {place && (
+        <div className="paste-guide mt-2">
+          <div className="field m0">
+            <label htmlFor="web-line">Your line</label>
+            <div className="row no-wrap-row">
+              <input id="web-line" readOnly className="mono" value={line} onFocus={(e) => e.target.select()} />
+              <button type="button" className="btn ghost" onClick={() => navigator.clipboard.writeText(line).then(() => toast('Copied', 'success'), () => toast('Could not copy. Select the line and copy it yourself.', 'error'))}><Copy aria-hidden /> Copy</button>
+            </div>
+          </div>
+          {place.open
+            ? <a className="btn ghost sm mt-1" href={place.open.href(site)} target="_blank" rel="noreferrer"><ExternalLink aria-hidden /> {place.open.label}</a>
+            : <a className="btn ghost sm mt-1" href={`https://wa.me/?text=${encodeURIComponent(message)}`} target="_blank" rel="noreferrer"><Send aria-hidden /> Send it on WhatsApp</a>}
+          <ol>{place.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
+          <div className="help">{place.note}</div>
+        </div>
+      )}
+      <div className="strong mt-2">3. See it on your website</div>
+      <div className="help">Open <a className="link" href={`https://${site}`} target="_blank" rel="noreferrer">{site}</a> and refresh the page. The chat icon is in the bottom corner. You paste the line only once: this switch turns the bot on and off.</div>
+    </div>
+  );
+}
+
 export interface WebsiteChat { enabled?: boolean; sites?: string[] }
 
 /** The merchant's row in Settings → Bot. */
@@ -41,6 +119,7 @@ export function WebsiteBotRow({ open, shopId, saved, botOn, codOn, onSaved }: {
   const savedSite = saved?.sites?.[0] ?? '';
   const [site, setSite] = useState(savedSite);
   const [busy, setBusy] = useState(false);
+  const [justOn, setJustOn] = useState(false); // the address box takes the cursor only when the merchant has just switched it on
 
   /** The page changes at once; if the server says no, it changes back. */
   async function save(next: { enabled: boolean; sites: string[] }, ok: string) {
@@ -76,24 +155,18 @@ export function WebsiteBotRow({ open, shopId, saved, botOn, codOn, onSaved }: {
           <div className="t">Website bot <span className={`pill ${on && botOn ? 'success' : 'neutral'} ml-1`}><span className="dot" aria-hidden />{on ? (botOn ? 'On' : 'Waiting') : 'Off'}</span></div>
           <div className="d">{!on ? 'Turn it on to answer visitors on your own website.' : botOn ? 'Answers visitors on your website, with the same products, prices and stock.' : 'It starts once the WhatsApp bot above is active: both are one bot.'}</div>
         </div>
-        <Switch label="Website bot" checked={on} onChange={(v) => save({ enabled: v, sites: saved?.sites ?? [] }, v ? 'Website bot is on' : 'Website bot is off')} />
+        <Switch label="Website bot" checked={on} onChange={(v) => { setJustOn(v); void save({ enabled: v, sites: saved?.sites ?? [] }, v ? 'Website bot is on' : 'Website bot is off'); }} />
       </div>
       {on && (
         <div className="mt-2">
           {!codOn && <div className="form-error" role="alert"><span>Website orders are cash on delivery only, and yours is turned off. Until you turn it on, the bot hands those orders to you.</span></div>}
           <form className="form-row" onSubmit={(e) => { e.preventDefault(); void save({ enabled: true, sites: site.trim() ? [site.trim()] : [] }, 'Website address saved'); }}>
-            <div className="field grow-sm"><label htmlFor="web-site">1. Your website address</label><input id="web-site" inputMode="url" maxLength={200} placeholder="shop.pk" value={site} onChange={(e) => setSite(e.target.value)} /></div>
-            <button className="btn ghost" disabled={busy || site.trim() === savedSite}><Save aria-hidden /> Save</button>
+            <div className="field grow-sm"><label htmlFor="web-site"><span className="strong">1. Your website address</span></label><input id="web-site" inputMode="url" maxLength={200} placeholder="shop.pk" autoFocus={justOn && !savedSite} value={site} onChange={(e) => setSite(e.target.value)} /></div>
+            <button className={`btn${savedSite ? ' ghost' : ''}`} disabled={busy || site.trim() === savedSite}><Save aria-hidden /> {savedSite ? 'Save' : 'Next'}</button>
           </form>
-          <div className="help mb-2">The bot answers only on this website, with or without www.</div>
-          <div className="field m0">
-            <label htmlFor="web-line">2. Paste this line in your website, just before <span className="mono">&lt;/body&gt;</span></label>
-            <div className="row no-wrap-row">
-              <input id="web-line" readOnly className="mono" value={line} onFocus={(e) => e.target.select()} />
-              <button type="button" className="btn ghost" onClick={() => navigator.clipboard.writeText(line).then(() => toast('Copied', 'success'), () => toast('Could not copy. Select the line and copy it yourself.', 'error'))}><Copy aria-hidden /> Copy</button>
-            </div>
-          </div>
-          <div className="help">Want to see it first? <TestLink shopId={shopId} />. An order you place there is a real one in your shop.</div>
+          <div className="help">The address your customers open. The bot answers only there, with or without www.</div>
+          {savedSite && <PasteGuide line={line} site={savedSite} />}
+          <div className="help">Want to try the bot first? <TestLink shopId={shopId} />. An order you place there is a real one in your shop.</div>
         </div>
       )}
     </div>

@@ -2,6 +2,25 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-30 — Website chat: the merchant is shown where to paste the line (not deployed)
+
+**Asked:** after turning the bot on, the merchant gives the website address and then picks from four
+choices how and where to paste the line, so nobody has to search for it.
+
+**Now.** Settings → Website bot: turn it on (the cursor is in the address box), press Next, pick Shopify,
+WordPress, Wix or "Something else". Each shows the line with Copy, a button that opens the right page of
+that platform, and the steps. "Something else" opens WhatsApp with the line written out for the person who
+made the website. It is `PLACES` and `PasteGuide` in `WebsiteBot.tsx`; the choice is not saved.
+
+- **The button names come from each platform's own help pages, read today**, plus two from elsewhere:
+  `theme.liquid` in the layout folder (Shopify's community, its help page does not name the file) and
+  Code Snippets → Header & Footer → Footer (WPCode's own guide). **Nobody has followed the steps on a real shop yet.**
+- **The demo refused "on" after a refresh.** Not the product: the demo script kept adding `localhost` to
+  the shop's addresses, which `PUT /admin/website-bot` rightly refuses.
+
+**Checked:** typecheck and lint; the whole path in a browser against an in-memory backend, all four choices,
+Copy, phone width, dark mode. No backend code changed. The production build was not run again.
+
 ## 2026-12-30 — Website chat, step 2: the on/off buttons and a test page (not deployed)
 
 **Asked:** the founders choose which shops get the on/off button; every other merchant sees it blurred,

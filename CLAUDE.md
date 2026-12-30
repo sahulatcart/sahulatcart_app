@@ -368,6 +368,8 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   the founders' switch per shop in Access (every shop is listed) and on the shop's page, and one stop for all
   shops. The founders' list changes only through `changeWebsiteAccess()`, one write at a time. The merchant's is saved only by
   `PUT /admin/website-bot`, which checks the founders' switch; `PATCH /admin/settings` refuses `websiteChat`.
+  Where to paste the line (Shopify, WordPress, Wix, other) is `PLACES` in the same file: other companies' button
+  names, read from their help pages on 2026-12-30, so check them there before changing one.
 - **`send()` in `whatsapp/client.ts` is where the channels part.** A website message is not sent
   anywhere: the chat box reads `messages`. So whatever is more than text must be stored:
   `SendResult.raw` has to reach the row (`record()` does it).
