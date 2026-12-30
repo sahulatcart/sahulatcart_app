@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { z } from 'zod';
 import { WEBSITES_PER_SHOP } from '@app/shared';
 import { loadConfig } from '../config';
-import { isManager, requireMerchant } from '../lib/auth';
+import { forbid, isManager, requireMerchant } from '../lib/auth';
 import { getSubscription, isUnpaid } from '../lib/billing';
 import { notifyPlatform } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
@@ -11,6 +12,9 @@ import { forgetShops, hostOf, openFor, sitesOf, websiteAccess } from '../web-cha
 
 /** Pages on these belong to many sellers at once and cannot hold our line. */
 const NOT_OWN_SITE = /(^|\.)(facebook\.com|fb\.com|instagram\.com|tiktok\.com|youtube\.com|wa\.me|daraz\.pk|sites\.google\.com)$/;
+
+const Name = z.object({ name: z.string().trim().max(80) });
+const SoldOn = z.object({ ids: z.array(z.string().uuid()).min(1).max(5000), on: z.boolean() });
 
 /** The merchant's own switch for the website bot, and the addresses it may answer on. */
 export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
@@ -36,7 +40,7 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
     const added = hosts.filter((h) => !had.includes(h));
     const removed = had.filter((h) => !hosts.includes(h));
     if (added.length) {
-      const { error } = await db.from('website_sites').insert(added.map((host) => ({ host, merchant_id: c.merchantId, last_seen_at: null })));
+      const { error } = await db.from('website_sites').insert(added.map((host) => ({ host, merchant_id: c.merchantId, name: null, last_seen_at: null })));
       if (error?.code === '23505') return refuse(409, 'website_in_use', `${added.join(', ')} is already used by another shop. If it is your website, contact ${loadConfig().PRODUCT_NAME}.`);
       if (error) return refuse(500, 'DB', 'could not save, try again');
     }
@@ -51,14 +55,62 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
     if (added.length) await notifyPlatform(db, { kind: 'website_added', merchantId: c.merchantId, title: `website bot added to ${added.join(', ')}`, body: `Check that ${added.join(', ')} is this shop's own website. To stop the bot there, turn the shop off in Access.`, data: { sites: added } });
     return reply.send(await state(db, c.merchantId));
   });
+
+  /** What visitors of one website see as the shop's name. Empty: the shop's own name again. */
+  app.patch('/api/v1/admin/website-bot/sites/:host', async (req, reply) => {
+    const c = req.merchantCtx!;
+    if (!isManager(c)) return forbid(reply);
+    const b = Name.safeParse(req.body);
+    if (!b.success || b.data.name.length === 1) return reply.code(400).send({ error: { code: 'BAD', message: 'The name must be 2 to 80 letters' } });
+    const { data, error } = await db.from('website_sites').update({ name: b.data.name || null }).eq('merchant_id', c.merchantId).eq('host', (req.params as { host: string }).host).select('host').maybeSingle();
+    if (error) return reply.code(500).send({ error: { code: 'DB', message: 'could not save, try again' } });
+    if (!data) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'this website is not on your list' } });
+    forgetShops();
+    return reply.send(await state(db, c.merchantId));
+  });
+
+  /** Only the products kept off some website; any other is sold on all of them. Apart from GET /admin/products, which every shop needs. */
+  app.get('/api/v1/admin/website-bot/products', async (req) => {
+    const { data, error } = await db.from('products').select('id, sites').eq('merchant_id', req.merchantCtx!.merchantId).not('sites', 'is', null).order('created_at');
+    if (error) throw new Error(`products of the websites not read: ${error.message}`);
+    return { soldOn: Object.fromEntries((data as { id: string; sites: string[] | null }[]).filter((p) => p.sites).map((p) => [p.id, p.sites])) };
+  });
+
+  /** Sell these products on one website, or stop. A product ticked for every website is stored as null, so it is also sold on one added later. */
+  app.put('/api/v1/admin/website-bot/sites/:host/products', async (req, reply) => {
+    const c = req.merchantCtx!;
+    if (!isManager(c)) return forbid(reply);
+    const { host } = req.params as { host: string };
+    const b = SoldOn.safeParse(req.body);
+    if (!b.success) return reply.code(400).send({ error: { code: 'BAD', message: 'ids and on are required' } });
+    const hosts = (await sitesOf(db, c.merchantId)).map((s) => s.host);
+    if (!hosts.includes(host)) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'this website is not on your list' } });
+    for (let i = 0; i < b.data.ids.length; i += 100) { // the ids travel in the address of the request to the database, which has a length limit
+      const { data, error } = await db.from('products').select('id, sites').eq('merchant_id', c.merchantId).in('id', b.data.ids.slice(i, i + 100));
+      if (error) return reply.code(500).send({ error: { code: 'DB', message: 'could not save, try again' } });
+      const groups = new Map<string, { sites: string[] | null; ids: string[] }>();
+      for (const p of data as { id: string; sites: string[] | null }[]) {
+        const next = hosts.filter((h) => (h === host ? b.data.on : (p.sites ?? hosts).includes(h)));
+        const sites = next.length === hosts.length ? null : next;
+        const g = groups.get(JSON.stringify(sites)) ?? { sites, ids: [] };
+        g.ids.push(p.id);
+        groups.set(JSON.stringify(sites), g);
+      }
+      for (const g of groups.values()) {
+        if ((await db.from('products').update({ sites: g.sites }).eq('merchant_id', c.merchantId).in('id', g.ids)).error) return reply.code(500).send({ error: { code: 'DB', message: 'could not save all of them, try again' } });
+      }
+    }
+    return reply.send({ ok: true });
+  });
 }
 
 /** Everything the merchant's row in Settings shows. */
 async function state(db: SupabaseClient, merchantId: string) {
-  const [access, sub, sites, m] = await Promise.all([websiteAccess(db), getSubscription(db, merchantId), sitesOf(db, merchantId), db.from('merchants').select('plan, settings').eq('id', merchantId).single()]);
+  const [access, sub, sites, m] = await Promise.all([websiteAccess(db), getSubscription(db, merchantId), sitesOf(db, merchantId), db.from('merchants').select('business_name, plan, settings').eq('id', merchantId).single()]);
   if (m.error) throw new Error(`shop not read: ${m.error.message}`);
   return {
     shopId: merchantId,
+    name: m.data.business_name as string,
     open: openFor(access, merchantId),
     plan: (sub?.plan ?? m.data.plan) as string,
     unpaid: isUnpaid(sub),

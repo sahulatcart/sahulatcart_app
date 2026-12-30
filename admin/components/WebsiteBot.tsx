@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Copy, ExternalLink, Globe, Lock, OctagonPause, Plus, Send, Trash2 } from 'lucide-react';
-import { api, apiError, apiJson } from '../lib/api';
+import { api, apiError, apiJson, rs } from '../lib/api';
 import { ago } from '../lib/format';
 import { humanize, Pill } from './AppShell';
 import { useSiteUrl } from './AuthLayout';
@@ -27,9 +27,9 @@ function Switch({ label, checked, onChange, locked = false, busy = false }: { la
   );
 }
 
-/** The test page on our own site; without a shop's ID it is empty. */
-function TestLink({ shopId }: { shopId: string }) {
-  return <a className="link" href={`${useSiteUrl()}/chat-test.html?shop=${shopId}`} target="_blank" rel="noreferrer"><ExternalLink size={14} aria-hidden /> Open the test page</a>;
+/** The test page on our own site; without a shop's ID it is empty. With `site` it has that website's name and products. */
+function TestLink({ shopId, site }: { shopId: string; site?: string }) {
+  return <a className="link" href={`${useSiteUrl()}/chat-test.html?shop=${shopId}${site ? `&site=${site}` : ''}`} target="_blank" rel="noreferrer"><ExternalLink size={14} aria-hidden /> {site ? <>Try it<span className="sr-only"> as {site}</span></> : 'Open the test page'}</a>;
 }
 
 const B = ({ children }: { children: ReactNode }) => <strong className="ink-2">{children}</strong>;
@@ -111,12 +111,25 @@ function PasteGuide({ line, site }: { line: string; site: string }) {
 }
 
 interface Site { host: string; seenAt: string | null }
-interface Mine { shopId: string; open: boolean; plan: string; unpaid: boolean; enabled: boolean; sites: Site[]; maxSites: number }
+interface Mine { shopId: string; name: string; open: boolean; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null })[]; maxSites: number }
 
 /** "Working" once a page there has loaded the chat box. A week of silence may mean the line is gone, so the date is shown instead. */
 function Seen({ at }: { at: string | null }) {
   const fresh = !!at && Date.now() - Date.parse(at) < 7 * 86_400_000;
   return <Pill kind={fresh ? 'success' : 'neutral'}>{fresh ? `Working, seen ${ago(at)}` : at ? `Last seen ${ago(at)}` : 'Not seen yet'}</Pill>;
+}
+
+/** What visitors of one website see as the shop's name. Save appears only when there is something to save. */
+function SiteName({ host, saved, shopName, onSave }: { host: string; saved: string; shopName: string; onSave: (name: string) => Promise<void> }) {
+  const [name, setName] = useState(saved);
+  const [busy, setBusy] = useState(false);
+  return (
+    <form className="row no-wrap-row gap-1" onSubmit={async (e) => { e.preventDefault(); setBusy(true); await onSave(name.trim()); setBusy(false); }}>
+      <label className="hint nowrap m0" htmlFor={`name-${host}`}>Name in the chat</label>
+      <input id={`name-${host}`} maxLength={80} placeholder={shopName} value={name} onChange={(e) => setName(e.target.value)} />
+      {name.trim() !== saved && <button className="btn ghost sm" disabled={busy}>Save</button>}
+    </form>
+  );
 }
 
 /** The merchant's row in Settings → Bot. */
@@ -150,6 +163,13 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
     setB((await r.json()) as Mine);
     toast(ok, 'success', undo && { label: 'Undo', onClick: undo });
     return true;
+  }
+
+  async function rename(host: string, name: string) {
+    const r = await api(`/api/v1/admin/website-bot/sites/${host}`, { method: 'PATCH', body: JSON.stringify({ name }) }).catch(() => null);
+    if (!r?.ok) return toast(r ? await apiError(r) : 'No connection. Try again.', 'error');
+    setB((await r.json()) as Mine);
+    toast('Name saved', 'success');
   }
 
   if (!b) return <div className="skeleton w-full" style={{ height: 44 }} />;
@@ -193,9 +213,13 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
             <ul className="site-list" aria-labelledby="web-sites">
               {b.sites.map((s) => (
                 <li key={s.host}>
-                  <a className="link" href={`https://${s.host}`} target="_blank" rel="noreferrer">{s.host}</a>
-                  <Seen at={s.seenAt} />
+                  <div className="site-head"><a className="link" href={`https://${s.host}`} target="_blank" rel="noreferrer">{s.host}</a> <Seen at={s.seenAt} /></div>
                   <button type="button" className="btn subtle icon-btn sm" disabled={busy} onClick={() => void remove(s.host)} aria-label={`Remove ${s.host}`}><Trash2 aria-hidden /></button>
+                  <div className="site-more">
+                    <SiteName host={s.host} saved={s.name ?? ''} shopName={b.name} onSave={(name) => rename(s.host, name)} />
+                    <Link className="link" href={`/catalog?site=${s.host}`}>Choose products<span className="sr-only"> for {s.host}</span></Link>
+                    <TestLink shopId={b.shopId} site={s.host} />
+                  </div>
                 </li>
               ))}
             </ul>
@@ -206,14 +230,98 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
               <button className={`btn${b.sites.length ? ' ghost' : ''}`} disabled={busy || !site.trim()}>{b.sites.length ? <><Plus aria-hidden /> Add</> : 'Next'}</button>
             </form>
           )}
-          <div className="help">Up to {b.maxSites} websites. The bot answers only on these, with or without www, and sells the same products on all of them.</div>
+          <div className="help">Up to {b.maxSites} websites. The bot answers only on these, with or without www. Each can have its own name and products; delivery charges, your policies and the monthly chats are shared.</div>
           {todo
             ? <PasteGuide key={todo} line={line} site={todo} />
             : hosts[0] && <details className="mt-2"><summary className="link">Show my line and the steps again</summary><PasteGuide line={line} site={hosts[0]} /></details>}
-          <div className="help">Want to try the bot first? <TestLink shopId={b.shopId} />. An order you place there is a real one in your shop.</div>
+          <div className="help">{b.sites.length ? <>“Try it” opens a test page.</> : <>Want to try the bot first? <TestLink shopId={b.shopId} />.</>} An order you place there is a real one in your shop.</div>
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Which products each website sells. A product not in `soldOn` is sold on all of them; WhatsApp always sells
+ * everything. `hosts` stays empty while the website bot is closed or has no website, and then nothing is shown.
+ */
+export function useSoldOn() {
+  const toast = useToast();
+  const [hosts, setHosts] = useState<string[]>([]);
+  const [soldOn, setSoldOn] = useState<Record<string, string[]>>({});
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    const b = await apiJson<Mine>('/api/v1/admin/website-bot');
+    if (!b.open || !b.sites.length) return;
+    setSoldOn((await apiJson<{ soldOn: Record<string, string[]> }>('/api/v1/admin/website-bot/products')).soldOn);
+    setHosts(b.sites.map((s) => s.host));
+  }, []);
+  useEffect(() => { load().catch(() => undefined); }, [load]); // the catalog works without it
+
+  const isOn = (id: string, host: string) => (soldOn[id] ?? hosts).includes(host);
+  /** The page changes at once; if the server says no, it is read again. */
+  async function set(host: string, ids: string[], on: boolean): Promise<boolean> {
+    setSoldOn((cur) => {
+      const next = { ...cur };
+      for (const id of ids) {
+        const sites = hosts.filter((h) => (h === host ? on : (cur[id] ?? hosts).includes(h)));
+        if (sites.length === hosts.length) delete next[id]; else next[id] = sites;
+      }
+      return next;
+    });
+    setBusy(true);
+    const r = await api(`/api/v1/admin/website-bot/sites/${host}/products`, { method: 'PUT', body: JSON.stringify({ ids, on }) }).catch(() => null);
+    setBusy(false);
+    if (!r?.ok) { toast(r ? await apiError(r) : 'No connection. Try again.', 'error'); load().catch(() => undefined); }
+    return !!r?.ok;
+  }
+  /** For the product's row in the catalog; nothing when it is sold everywhere. */
+  const where = (id: string) => { const on = hosts.filter((h) => isOn(id, h)); return on.length === hosts.length ? null : on.length ? `Only on ${on.join(', ')} and WhatsApp` : 'Only on WhatsApp'; };
+  return { hosts, busy, isOn, set, where };
+}
+type SoldOn = ReturnType<typeof useSoldOn>;
+
+/** The catalog as one website sees it: a switch per product, saved at once. */
+export function SiteProducts({ host, products, sold }: { host: string; products: { id: string; name: string; price: number }[]; sold: SoldOn }) {
+  const toast = useToast();
+  const on = products.filter((p) => sold.isOn(p.id, host)).map((p) => p.id);
+  const off = products.filter((p) => !on.includes(p.id)).map((p) => p.id);
+  const all = async (ids: string[], to: boolean) => {
+    if (await sold.set(host, ids, to)) toast(to ? `All products are sold on ${host}` : `Nothing is sold on ${host} now. Turn on the ones you want.`, 'success', { label: 'Undo', onClick: () => void sold.set(host, ids, !to) });
+  };
+  return (
+    <div className="card">
+      <div className="card-head">
+        <div><h2>Sold on {host}: {on.length} of {products.length}</h2><div className="desc">The bot on this website knows only the products that are on. WhatsApp sells all of them.</div></div>
+        <div className="row gap-1">
+          <button type="button" className="btn ghost sm" disabled={sold.busy || !off.length} onClick={() => void all(off, true)}>All on</button>
+          <button type="button" className="btn ghost sm" disabled={sold.busy || !on.length} onClick={() => void all(on, false)}>All off</button>
+        </div>
+      </div>
+      <ul className="switch-list">
+        {products.map((p) => (
+          <li key={p.id} className="setting-row">
+            <div><Link href={`/catalog/${p.id}`} className="link">{p.name}</Link><span className="d block">{rs(p.price)}</span></div>
+            <Switch label={`Sell ${p.name} on ${host}`} checked={sold.isOn(p.id, host)} onChange={(v) => void sold.set(host, [p.id], v)} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** The same choice on one product's page. */
+export function ProductSoldOn({ id }: { id: string }) {
+  const sold = useSoldOn();
+  if (!sold.hosts.length) return null;
+  return (
+    <>
+      <div className="divider" />
+      <div className="setting-row"><div><div className="t" style={{ fontSize: 14 }}>Sold on</div><div className="d">Always on WhatsApp. Saved at once.</div></div></div>
+      {sold.hosts.map((h) => (
+        <div key={h} className="setting-row mt-1"><span>{h}</span><Switch label={`Sell on ${h}`} checked={sold.isOn(id, h)} busy={sold.busy} onChange={(v) => void sold.set(h, [id], v)} /></div>
+      ))}
+    </>
   );
 }
 

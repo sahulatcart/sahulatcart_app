@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **57 files, 829 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **57 files, 836 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -371,8 +371,15 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   primary key, so the database refuses an address another shop has (409 `website_in_use`); social and
   marketplace hosts are refused by name (`NOT_OWN_SITE`). `last_seen_at` is written by `markSeen()` when a
   page there loads the chat box: "Working" in Settings means that, not that the address was typed. A new
-  address tells the founders (`website_added`). All of a shop's websites share one catalogue, one name and
-  the monthly chats.
+  address tells the founders (`website_added`).
+- **A website can have its own name and its own products.** `website_sites.name` (null: the shop's name) is
+  `cc.businessName` for that chat, so the chat box, the AI, the receipt and the merchant's own greeting all
+  use it. `products.sites` is null for "every website, also one added later", else the hosts that sell it.
+  `notSoldHere()` in the orchestrator takes the others out of the catalogue **and** out of the add-on
+  suggestion: a new query for products on a website chat must do the same. WhatsApp sells everything and
+  never reads the column. Delivery charges, the policies text and the monthly chats stay one per shop.
+  `conversations.site` keeps where a chat came from. Our test page can stand in for one website (`x-site`,
+  `&site=`); on any real website that header is ignored.
 - **The buttons** are in [components/WebsiteBot.tsx](admin/components/WebsiteBot.tsx): the merchant's row in
   Settings (blurred until a founder opens the shop; it reads `GET /admin/website-bot` itself),
   the founders' switch per shop in Access (every shop is listed) and on the shop's page, and one stop for all

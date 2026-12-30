@@ -32,6 +32,17 @@ export interface OrchestratorCtx {
   customerWaId: string;
   /** The number is also on the merchant's WhatsApp Business app, so personal contacts write to it too. */
   onBusinessApp?: boolean;
+  /** The merchant's website this chat is on. It may have its own name and sell only some of the products. */
+  site?: { host: string; name: string | null } | null;
+}
+
+/** Products not sold on this chat's website: for the bot there they do not exist. WhatsApp sells everything, and asks nothing. */
+async function notSoldHere(db: SupabaseClient, ctx: OrchestratorCtx): Promise<Set<string>> {
+  const host = ctx.site?.host;
+  if (!host) return new Set();
+  const { data, error } = await db.from('products').select('id, sites').eq('merchant_id', ctx.merchantId).not('sites', 'is', null).order('created_at');
+  if (error) throw new Error(`products of the website not read: ${error.message}`); // never guess: the visitor sends again
+  return new Set((data as { id: string; sites: string[] | null }[]).filter((p) => p.sites && !p.sites.includes(host)).map((p) => p.id));
 }
 
 const rupees = (paisa: number): number => Math.round(paisa / 100);
@@ -419,7 +430,7 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
 
   const persona = (merchant.bot_persona ?? {}) as { name?: string; style?: string; greeting?: string };
   const cc: ComposeContext = {
-    businessName: merchant.business_name ?? 'Shop',
+    businessName: ctx.site?.name ?? merchant.business_name ?? 'Shop',
     botName: persona.name,
     style: persona.style === 'narm' || persona.style === 'sakht' ? persona.style : 'standard',
     language: 'roman_urdu',
@@ -447,7 +458,8 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
     .eq('is_active', true)
     .gt('price', 0) // an unpriced product must never be quoted as "Rs 0"
     .order('created_at');
-  const catalog: CatalogItem[] = (catRes.data ?? []).map((r) => ({
+  const hidden = await notSoldHere(db, ctx);
+  const catalog: CatalogItem[] = (catRes.data ?? []).filter((r) => !hidden.has(r.id)).map((r) => ({
     id: r.id,
     name: r.name,
     price: r.price,
@@ -1212,13 +1224,14 @@ async function maybeUpsell(t: Turn, orderId: string): Promise<void> {
   // never suggest something the customer already has coming.
   const convoOrders = await db.from('orders').select('id').eq('conversation_id', ctx.conversationId);
   const orderIds = (convoOrders.data ?? []).map((o) => o.id as string);
-  const [order, items, prods] = await Promise.all([
+  const [order, items, prods, hidden] = await Promise.all([
     db.from('orders').select('delivery_name, delivery_phone, delivery_address, delivery_area, delivery_city').eq('id', orderId).maybeSingle(),
     db.from('order_items').select('product_id').in('order_id', orderIds.length ? orderIds : [orderId]),
     db.from('products').select('id, name, price, stock, track_stock').eq('merchant_id', ctx.merchantId).eq('is_active', true),
+    notSoldHere(db, ctx),
   ]);
   if (!order.data) return;
-  const exclude = new Set((items.data ?? []).map((i) => i.product_id as string));
+  const exclude = new Set([...(items.data ?? []).map((i) => i.product_id as string), ...hidden]);
   const pick = pickUpsell((prods.data ?? []) as UpsellCandidate[], exclude);
   if (!pick) return;
 
@@ -1368,7 +1381,10 @@ async function converse(t: Turn, read: TurnRead, fallback = ''): Promise<void> {
     // The merchant's own greeting (P2 step 6) and today's hours (FR-P2.5): both merchant text, so the guard allows their numbers.
     const persona = (t.merchant.bot_persona ?? {}) as { greeting?: string };
     const hours = todayHoursText(t.merchant.business_hours);
-    const spec: ReplySpec = { kind: 'greeting', ...(persona.greeting?.trim() ? { greetingText: persona.greeting.trim() } : {}), ...(hours ? { hoursText: hours } : {}) };
+    // The merchant wrote one greeting; on a website with its own name, that name takes the place of the shop's.
+    const shopName = t.merchant.business_name;
+    const own = shopName ? persona.greeting?.trim().split(shopName).join(t.cc.businessName) : persona.greeting?.trim();
+    const spec: ReplySpec = { kind: 'greeting', ...(own ? { greetingText: own } : {}), ...(hours ? { hoursText: hours } : {}) };
     return say(t, await safeCompose(spec, t.cc), 'browsing', without(t.context, ['upsell']));
   }
   if (read.kind === 'thanks' && !resumeLine(t)) return thankBuyer(t);

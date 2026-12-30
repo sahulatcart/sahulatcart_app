@@ -1,7 +1,8 @@
 /*
  * Sahulatcart website chat. A shop adds one line to its website:
  *   <script src="https://www.sahulatcart.com/widget.js" data-shop="SHOP_ID" async></script>
- * Options: data-side="left", and data-api for a server other than the live one (local testing).
+ * Options: data-side="left". For testing: data-api, a server other than the live one, and data-site, which
+ * of the shop's websites our own test page stands in for (ignored anywhere else).
  * The server is backend/src/web-chat/routes.ts. There is no icon until the chat is switched on for the shop.
  *
  * Everything is drawn inside a shadow root, so the shop's styles cannot change the chat and the chat
@@ -14,7 +15,8 @@
 
   const shop = tag.dataset.shop;
   const api = `${tag.dataset.api || 'https://appbackend-production-dae8.up.railway.app'}/api/v1/web-chat/${encodeURIComponent(shop)}`;
-  const key = `sahulatcart-chat-${shop}`;
+  const site = tag.dataset.site;
+  const key = `sahulatcart-chat-${shop}${site ? `-${site}` : ''}`;
   // While the owner is replying: every 4 seconds. Otherwise every 20, and not at all after 5 quiet minutes.
   const TICK_MS = 4000;
   const SLOW_MS = 20000;
@@ -32,7 +34,7 @@
   };
 
   const call = async (path, options = {}) => {
-    const headers = { ...(options.body ? { 'content-type': 'application/json' } : {}), ...(visitor ? { 'x-visitor': visitor } : {}) };
+    const headers = { ...(options.body ? { 'content-type': 'application/json' } : {}), ...(visitor ? { 'x-visitor': visitor } : {}), ...(site ? { 'x-site': site } : {}) };
     const res = await fetch(api + path, { ...options, headers });
     if (!res.ok) throw Object.assign(new Error(`chat ${res.status}`), { status: res.status });
     return res.json();

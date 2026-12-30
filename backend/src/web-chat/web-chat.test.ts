@@ -34,9 +34,9 @@ let seq = 0;
 /** The fake database has its own clock, one second a row; "now" follows it. */
 const tick = () => { const at = db.add('clock', {}).created_at as string; vi.setSystemTime(new Date(at)); };
 
-const post = (payload: Record<string, unknown>, o: { shop?: string; origin?: string; key?: string; ip?: string } = {}) => {
+const post = (payload: Record<string, unknown>, o: { shop?: string; origin?: string; key?: string; ip?: string; site?: string } = {}) => {
   tick();
-  return app.inject({ method: 'POST', url: `/api/v1/web-chat/${o.shop ?? ALI}/messages`, headers: { origin: o.origin ?? SITE, 'x-visitor': o.key ?? key, 'x-forwarded-for': o.ip ?? '203.0.113.5' }, payload: { id: `message-${++seq}`, ...payload } });
+  return app.inject({ method: 'POST', url: `/api/v1/web-chat/${o.shop ?? ALI}/messages`, headers: { origin: o.origin ?? SITE, 'x-visitor': o.key ?? key, 'x-forwarded-for': o.ip ?? '203.0.113.5', ...(o.site ? { 'x-site': o.site } : {}) }, payload: { id: `message-${++seq}`, ...payload } });
 };
 const read = (o: { shop?: string; origin?: string; key?: string } = {}) =>
   app.inject({ method: 'GET', url: `/api/v1/web-chat/${o.shop ?? ALI}/messages`, headers: { origin: o.origin ?? SITE, 'x-visitor': o.key ?? key } });
@@ -186,6 +186,57 @@ describe('an order from the website', () => {
     expect((await owner('POST', `/orders/${id}/dispatched`, { courier: 'TCS' })).statusCode).toBe(200);
     expect(((await read()).json() as { messages: WebMessage[] }).messages.at(-1)!.text).toContain('SC-1001');
     expect(db.rows('orders')[0]!.pending_buyer_notice ?? null).toBeNull();
+  });
+});
+
+describe('a shop with a clothes website and a shoe website', () => {
+  const SHOES = 'https://www.ali-shoes.pk';
+  const ask = async (text: string, productQuery: string, o: Parameters<typeof post>[1]) => {
+    h.next = { kind: 'shopping', shop: 'price', productQuery };
+    return ((await post({ text }, o)).json() as { messages: WebMessage[] }).messages.at(-1)!.text;
+  };
+  beforeEach(() => {
+    db.add('website_sites', { host: 'ali-shoes.pk', merchant_id: ALI, name: 'Ali Shoes', last_seen_at: null });
+    db.rows('products')[0]!.sites = ['ali.pk'];
+    db.add('products', { id: 'boot', merchant_id: ALI, name: 'Leather Boot', price: 600000, negotiable: false, stock: 5, track_stock: true, is_active: true, attributes: {}, images: [], sites: ['ali-shoes.pk'] });
+    db.add('products', { id: 'cap', merchant_id: ALI, name: 'Cap', price: 50000, negotiable: false, stock: 5, track_stock: true, is_active: true, attributes: {}, images: [], sites: null });
+  });
+
+  it('sells on each only its own products, and the ones that are for both', async () => {
+    const shoes = { origin: SHOES, key: 'c'.repeat(64) };
+    expect(await ask('polo kitne ki', 'polo', shoes)).toMatch(/polo.*available nahi/i);
+    expect(await ask('boot kitne ka', 'boot', shoes)).toContain('6000');
+    expect(await ask('cap kitne ki', 'cap', shoes)).toContain('500');
+    expect(await ask('boot kitne ka', 'boot', {})).toMatch(/boot.*available nahi/i);
+    expect(await ask('polo kitne ki', 'polo', {})).toContain('2500');
+    expect(db.rows('conversations').map((c) => c.site)).toEqual(['ali-shoes.pk', 'ali.pk']);
+  });
+
+  it('never tells the AI about the other website’s products or name', async () => {
+    await ask('salam', 'salam', { origin: SHOES });
+    const read = h.input!;
+    expect(read.businessName).toBe('Ali Shoes');
+    expect(read.facts).toContain('Leather Boot');
+    expect(JSON.stringify(read)).not.toMatch(/Polo|Ali Garments/);
+  });
+
+  it('does not suggest it after an order either', async () => {
+    shopRow(ALI).settings.upsellEnabled = true;
+    db.rows('products').find((p) => p.id === 'cap')!.sites = ['ali-shoes.pk']; // the cheapest, so it would be the one suggested
+    const back = await readBack();
+    await say('Confirm', {}, { buttonId: back.buttons![0]!.id });
+    expect(JSON.stringify(db.rows('messages').map((m) => m.body))).not.toMatch(/Cap|Boot/);
+  });
+
+  it('shows each website’s name, also in the merchant’s own greeting', async () => {
+    const name = async (origin: string, site?: string) => (await app.inject({ method: 'GET', url: `/api/v1/web-chat/${ALI}`, headers: { origin, ...(site ? { 'x-site': site } : {}) } })).json().name;
+    expect([await name(SITE), await name(SHOES)]).toEqual(['Ali Garments', 'Ali Shoes']);
+    // Our test page can stand in for one of the shop's websites. A real website cannot pretend to be another one.
+    expect([await name('https://www.sahulatcart.com', 'ali-shoes.pk'), await name('https://www.sahulatcart.com', 'other.pk'), await name(SITE, 'ali-shoes.pk')]).toEqual(['Ali Shoes', 'Ali Garments', 'Ali Garments']);
+
+    shopRow(ALI).bot_persona = { greeting: 'Salam! Ali Garments mein khush aamdeed.' };
+    h.next = { kind: 'greeting', reply: '' };
+    expect(((await post({ text: 'salam' }, { origin: SHOES, key: 'd'.repeat(64) })).json() as { messages: WebMessage[] }).messages.at(-1)!.text).toContain('Ali Shoes mein khush aamdeed');
   });
 });
 

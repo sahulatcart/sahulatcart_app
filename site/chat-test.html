@@ -19,7 +19,7 @@
 <main>
   <h1>Chat test page</h1>
   <div id="ready" hidden>
-    <p>Imagine this is your shop's website. The chat button is in the corner at the bottom.</p>
+    <p>Imagine this is <strong id="site">your shop's website</strong>. The chat button is in the corner at the bottom.</p>
     <p>An order you place here is a real order in your shop: cancel it in the portal afterwards, and its stock comes back.</p>
     <p>No button? The website bot is off for this shop. After turning it on, wait half a minute and open this page again.</p>
   </div>
@@ -27,13 +27,18 @@
 </main>
 <script>
   // Only a shop's ID is taken from the address, never a server: a link to this page must not be able to point the chat elsewhere.
-  var shop = new URLSearchParams(location.search).get('shop') || '';
+  // ?site= names one of the shop's own websites, to try its name and products; the server ignores any other.
+  var query = new URLSearchParams(location.search), shop = query.get('shop') || '', site = query.get('site') || '';
   if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(shop)) {
     document.getElementById('ready').hidden = false;
     document.getElementById('none').hidden = true;
     var s = document.createElement('script');
     s.src = 'widget.js';
     s.dataset.shop = shop;
+    if (/^[a-z0-9.-]+$/i.test(site)) {
+      s.dataset.site = site;
+      document.getElementById('site').textContent = site;
+    }
     if (location.hostname === 'localhost') s.dataset.api = 'http://localhost:8080';
     document.body.append(s);
   }

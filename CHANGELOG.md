@@ -2,6 +2,28 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-30 — Website chat: each website has its own name and products (not deployed)
+
+**Asked:** three websites sharing one catalogue means the bot on a shoe website offers clothes.
+
+**Now.** Settings: a "Name in the chat" per website, "Choose products" and "Try it". Catalog: one view per
+website with a switch per product, "All on" and "All off" (with Undo); the main list says "Only on …" where
+that is so, and a product's own page has the same switches. A new product is sold everywhere until changed.
+
+- **WhatsApp's queries were not touched.** The products a website does not sell are read separately and only
+  for a website chat, so a database without the new column cannot empty the WhatsApp bot's catalogue.
+- **The add-on suggestion reads products on its own**, apart from the catalogue. Without the same filter the
+  shoe website would have sold a cap after a boot. The tests were run with the filter removed: three fail.
+- **"Every website" is stored as null, not as the full list**, so a website added later sells those products
+  at once. The other side of it: a shop that moves a website to a new address (removes one, adds another)
+  must choose its products again.
+- **The test page could only be "the shop"**, so one website's name and products could not be tried before
+  the line was pasted there. It takes `&site=` now, and each website keeps its own chat on it.
+
+**Checked:** 836 backend tests; the new columns in a scratch Postgres (PGlite); typecheck, lint and the
+production build of the portal; in a browser with a clothes and a shoe website against an in-memory backend,
+phone width and dark mode. The model is still the stand-in: no real AI has answered a website chat.
+
 ## 2026-12-30 — Website chat: Pro plan, three websites per shop, and proof of where it runs (not deployed)
 
 **Asked:** the website bot belongs to Pro because of the AI cost; up to 3 websites per shop, since many run
@@ -20,8 +42,7 @@ websites. An unpaid shop has no chat icon. Settings lists the websites with "Wor
   taken instagram.com from everyone. Such hosts are refused with the reason.
 - **Closing a shop by itself when it leaves Pro was considered and left out.** All three plan dialogs offer
   Undo, which would have brought the plan back but not the bot. The console shows it instead.
-- **Known limit:** the websites of one shop share its products and its name, so a shoe website's bot can
-  offer clothes. Not solved here.
+- **Known limit, solved in the entry above:** the websites of one shop shared its products and its name.
 
 **Checked:** 829 backend tests; the migration in a scratch Postgres (PGlite), including the second shop's
 refusal and no access for browsers; typecheck, lint and the production build of the portal; in a browser

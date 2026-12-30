@@ -9,7 +9,7 @@ import { notify } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
 import { runOrchestrator } from '../orchestrator/orchestrator';
 import type { NormalizedMessage } from '../whatsapp/types';
-import { hostOf, markSeen, openShop, type Shop } from './access';
+import { hostOf, markSeen, openShop, siteFor, type Shop, type Site } from './access';
 import { readChat, visitorId, type WebMessage } from './channel';
 
 /**
@@ -58,31 +58,31 @@ interface Chat { id: string; customer_id: string; status: string; current_state:
 const CHAT_COLS = 'id, customer_id, status, current_state, context';
 
 /** The visitor's chat at this shop, or null when they have not written yet. */
-async function chatOf(db: SupabaseClient, merchantId: string, waId: string): Promise<Chat | null> {
+async function chatOf(db: SupabaseClient, merchantId: string, waId: string, site: Site | null): Promise<Chat | null> {
   const customer = await db.from('customers').select('id').eq('merchant_id', merchantId).eq('wa_id', waId).maybeSingle();
   if (customer.error) throw new Error(`website visitor lookup failed: ${customer.error.message}`);
   if (!customer.data) return null;
   const chat = await db.from('conversations').select(CHAT_COLS).eq('customer_id', customer.data.id).neq('status', 'closed').order('created_at', { ascending: false }).limit(1).maybeSingle();
   if (chat.error) throw new Error(`website chat lookup failed: ${chat.error.message}`);
-  return (chat.data as Chat | null) ?? newChat(db, merchantId, customer.data.id as string);
+  return (chat.data as Chat | null) ?? newChat(db, merchantId, customer.data.id as string, site);
 }
 
-async function newChat(db: SupabaseClient, merchantId: string, customerId: string): Promise<Chat> {
+async function newChat(db: SupabaseClient, merchantId: string, customerId: string, site: Site | null): Promise<Chat> {
   const { data, error } = await db.from('conversations')
-    .insert({ merchant_id: merchantId, customer_id: customerId, channel: 'website', status: 'bot_active', current_state: 'greeting', context: {}, unread_count: 0 })
+    .insert({ merchant_id: merchantId, customer_id: customerId, channel: 'website', site: site?.host ?? null, status: 'bot_active', current_state: 'greeting', context: {}, unread_count: 0 })
     .select(CHAT_COLS).single();
   if (error) throw new Error(`website chat not created: ${error.message}`);
   return data as Chat;
 }
 
 /** A visitor's first message. Null when no new chat may start; chats already open are never cut off. */
-async function startChat(db: SupabaseClient, shop: Shop, waId: string, ip: string): Promise<Chat | null> {
+async function startChat(db: SupabaseClient, shop: Shop, site: Site | null, waId: string, ip: string): Promise<Chat | null> {
   if (tooManyNew(shop, ip)) return null;
   const used = await conversationsThisMonth(db, shop.merchantId, 'website');
   if (used >= WEBSITE_CHATS_PER_MONTH) return null;
   const customer = await db.from('customers').insert({ merchant_id: shop.merchantId, wa_id: waId, name: 'Website visitor' }).select('id').single();
   if (customer.error) throw new Error(`website visitor not created: ${customer.error.message}`);
-  const chat = await newChat(db, shop.merchantId, customer.data.id as string);
+  const chat = await newChat(db, shop.merchantId, customer.data.id as string, site);
   if (used + 1 === WEBSITE_CHATS_PER_MONTH * 0.8 || used + 1 === WEBSITE_CHATS_PER_MONTH) {
     const full = used + 1 === WEBSITE_CHATS_PER_MONTH;
     await notify(db, shop.merchantId, {
@@ -105,12 +105,14 @@ export async function webChatRoutes(app: FastifyInstance): Promise<void> {
   const db = getServiceClient();
   const shopId = (req: FastifyRequest): string => (req.params as { shop: string }).shop;
 
+  const siteOf = (req: FastifyRequest, shop: Shop) => siteFor(shop, hostOf(req.headers.origin ?? ''), req.headers['x-site']);
+
   // The browser says which website the page is on. Any other website is refused, so a copied line does nothing there.
   app.addHook('onRequest', async (req, reply) => {
     const { origin } = req.headers;
     const shop = await openShop(db, shopId(req));
-    if (!origin || !shop?.sites.includes(hostOf(origin))) return reply.code(403).send({ error: 'not_allowed_here' });
-    reply.headers({ 'access-control-allow-origin': origin, vary: 'Origin', 'access-control-allow-headers': 'content-type, x-visitor', 'access-control-max-age': '600' });
+    if (!origin || !shop || siteOf(req, shop) === undefined) return reply.code(403).send({ error: 'not_allowed_here' });
+    reply.headers({ 'access-control-allow-origin': origin, vary: 'Origin', 'access-control-allow-headers': 'content-type, x-visitor, x-site', 'access-control-max-age': '600' });
   });
   const base = '/api/v1/web-chat/:shop';
   app.options(base, async (_req, reply) => reply.code(204).send());
@@ -119,14 +121,15 @@ export async function webChatRoutes(app: FastifyInstance): Promise<void> {
   /** Asked on every page view, so it creates nothing. No answer means no chat icon. */
   app.get(base, async (req) => {
     markSeen(db, shopId(req), hostOf(req.headers.origin!));
-    return { name: (await openShop(db, shopId(req)))!.name };
+    const shop = (await openShop(db, shopId(req)))!;
+    return { name: siteOf(req, shop)?.name ?? shop.name };
   });
 
   app.get(`${base}/messages`, async (req, reply): Promise<Answer | undefined> => {
     const key = req.headers['x-visitor'];
     const query = After.safeParse(req.query);
     if (typeof key !== 'string' || !KEY_RE.test(key) || !query.success) return reply.code(400).send({ error: 'bad_request' });
-    const chat = await chatOf(db, shopId(req), visitorId(key));
+    const chat = await chatOf(db, shopId(req), visitorId(key), siteOf(req, (await openShop(db, shopId(req)))!) ?? null);
     return chat ? { messages: await readChat(db, chat.id, query.data.after), live: chat.status === 'human_takeover' } : { messages: [], live: false };
   });
 
@@ -138,14 +141,17 @@ export async function webChatRoutes(app: FastifyInstance): Promise<void> {
     let answer: Answer | undefined;
     // One message of a visitor at a time, as the webhook does per buyer: two at once would read the same chat state.
     // A failure is a 500, and the chat box then offers to send the same message again.
-    await serialize(`${shopId(req)}:${waId}`, async () => { answer = await turn(db, (await openShop(db, shopId(req)))!, waId, req.ip, body.data); });
+    await serialize(`${shopId(req)}:${waId}`, async () => {
+      const shop = (await openShop(db, shopId(req)))!;
+      answer = await turn(db, shop, siteOf(req, shop) ?? null, waId, req.ip, body.data);
+    });
     return answer;
   });
 }
 
-async function turn(db: SupabaseClient, shop: Shop, waId: string, ip: string, msg: z.infer<typeof Incoming>): Promise<Answer> {
+async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: string, ip: string, msg: z.infer<typeof Incoming>): Promise<Answer> {
   const { merchantId } = shop;
-  const chat = (await chatOf(db, merchantId, waId)) ?? (await startChat(db, shop, waId, ip));
+  const chat = (await chatOf(db, merchantId, waId, site)) ?? (await startChat(db, shop, site, waId, ip));
   if (!chat) return aside(NO_NEW_CHATS);
 
   const recent = await db.from('messages').select('wa_message_id, direction, sender, created_at').eq('conversation_id', chat.id).order('created_at', { ascending: false }).limit(200);
@@ -171,10 +177,10 @@ async function turn(db: SupabaseClient, shop: Shop, waId: string, ip: string, ms
     else {
       const raw = { id: messageId, from: waId, type, ...(msg.buttonId ? { interactive: { button_reply: { id: msg.buttonId, title: msg.text } } } : {}) };
       const message: NormalizedMessage = { waMessageId: messageId, from: waId, type, rawType: type, text: msg.text, profileName: null, raw };
-      await runOrchestrator(db, { merchantId, conversationId: chat.id, phoneNumberId: `web:${merchantId}`, customerId: chat.customer_id, customerWaId: waId }, message);
+      await runOrchestrator(db, { merchantId, conversationId: chat.id, phoneNumberId: `web:${merchantId}`, customerId: chat.customer_id, customerWaId: waId, site }, message);
     }
   }
-  const now = await chatOf(db, merchantId, waId);
+  const now = await chatOf(db, merchantId, waId, site);
   return { messages: await readChat(db, chat.id, msg.after), live: now?.status === 'human_takeover' };
 }
 

@@ -40,7 +40,7 @@ const settings = (id: string) => db.rows('merchants').find((m) => m.id === id)!.
 
 describe('the merchant’s button', () => {
   it('is locked until the founders open the shop, and the server refuses it too', async () => {
-    expect(await mine()).toEqual({ open: false, shopId: ALI, plan: 'pilot', unpaid: false, enabled: false, sites: [], maxSites: 3 });
+    expect(await mine()).toEqual({ open: false, shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, sites: [], maxSites: 3 });
     const r = await turnOn('owner');
     expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'Upgrade to Pro to use the bot on your website' }]);
     // Being on Pro does not open it either: only the founders do.
@@ -58,7 +58,7 @@ describe('the merchant’s button', () => {
     expect((await turnOn('other')).statusCode).toBe(403);
 
     expect(await icon('https://ali.pk')).toBe(403); // opened, but the owner has not turned it on
-    expect((await turnOn('owner')).json()).toMatchObject({ enabled: true, sites: [{ host: 'ali.pk', seenAt: null }] });
+    expect((await turnOn('owner')).json()).toMatchObject({ enabled: true, sites: [{ host: 'ali.pk', name: null, seenAt: null }] });
     expect(settings(ALI)).toEqual({ codEnabled: true, websiteChat: { enabled: true } });
     expect(await icon('https://ali.pk')).toBe(200);
 
@@ -118,6 +118,46 @@ describe('the shop’s websites', () => {
     await set('owner', 'a.pk');
     await set('owner');
     expect(db.rows('platform_notifications').map((n) => [n.kind, n.merchant_id, n.title])).toEqual([['website_added', ALI, 'Ali Garments: website bot added to a.pk']]);
+  });
+});
+
+describe('what each website sells, and its name', () => {
+  const P = [1, 2, 3].map((n) => `aaaaaaaa-0000-4000-8000-00000000000${n}`);
+  const FOREIGN = 'bbbbbbbb-0000-4000-8000-000000000001';
+  const sell = (who: string, host: string, ids: string[], on: boolean) => call(who, 'PUT', `/admin/website-bot/sites/${host}/products`, { ids, on });
+  const soldOn = async () => (await call('owner', 'GET', '/admin/website-bot/products')).json().soldOn;
+  beforeEach(async () => {
+    await open(ALI);
+    await turnOn('owner', ['clothes.pk', 'shoes.pk']);
+    for (const id of P) db.add('products', { id, merchant_id: ALI, name: id, sites: null });
+    db.add('products', { id: FOREIGN, merchant_id: OTHER, name: 'x', sites: null });
+  });
+
+  it('starts with everything on every website, and is changed one website at a time', async () => {
+    expect(await soldOn()).toEqual({});
+    expect((await sell('owner', 'shoes.pk', P, false)).statusCode).toBe(200);
+    expect((await sell('owner', 'shoes.pk', [P[2]!], true)).statusCode).toBe(200);
+    expect((await sell('owner', 'clothes.pk', [P[1]!], false)).statusCode).toBe(200);
+    // The third is on both again, so it is "everywhere" and would follow to a new website; the second is on none.
+    expect(await soldOn()).toEqual({ [P[0]!]: ['clothes.pk'], [P[1]!]: [] });
+  });
+
+  it('is only for the shop’s own products and websites, and not for staff', async () => {
+    await sell('owner', 'shoes.pk', [FOREIGN], false);
+    expect(db.rows('products').find((p) => p.id === FOREIGN)!.sites).toBeNull();
+    expect((await sell('owner', 'someone-else.pk', P, false)).statusCode).toBe(404);
+    expect((await sell('staff', 'shoes.pk', P, false)).statusCode).toBe(403);
+    expect((await sell('owner', 'shoes.pk', [], false)).statusCode).toBe(400);
+  });
+
+  it('saves a name per website, and an empty one gives the shop’s name back', async () => {
+    const name = (who: string, host: string, n: string) => call(who, 'PATCH', `/admin/website-bot/sites/${host}`, { name: n });
+    const names = async () => (await mine()).sites.map((s: { name: string | null }) => s.name);
+    expect((await name('owner', 'shoes.pk', '  Ali Shoes ')).statusCode).toBe(200);
+    expect(await names()).toEqual([null, 'Ali Shoes']);
+    expect([(await name('owner', 'shoes.pk', 'x')).statusCode, (await name('staff', 'shoes.pk', 'Mine')).statusCode, (await name('other', 'shoes.pk', 'Mine')).statusCode]).toEqual([400, 403, 404]);
+    await name('owner', 'shoes.pk', '');
+    expect(await names()).toEqual([null, null]);
   });
 });
 

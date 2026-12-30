@@ -30,7 +30,8 @@ export async function changeWebsiteAccess(db: SupabaseClient, by: string | null,
 
 export const openFor = (a: WebsiteAccess, merchantId: string): boolean => a.on && a.shops.includes(merchantId);
 
-export interface Shop { merchantId: string; name: string; sites: string[] }
+export interface Site { host: string; /** Shown to its visitors; null means the shop's own name. */ name: string | null; /** When a page there last loaded the chat box; null means never. */ seenAt: string | null }
+export interface Shop { merchantId: string; name: string; sites: Site[] }
 
 // The chat box asks on every page view and every few seconds while it is open, so the answer is kept for
 // a moment. A route that changes either switch calls forgetShops(); a change made in the database takes 30 s.
@@ -51,12 +52,16 @@ export function hostOf(site: string): string {
 /** Our own test page (site/chat-test.html) works for every open shop, so a shop can be tried before its own site has the line. */
 const TEST_PAGE_HOST = 'sahulatcart.com';
 
-export interface Site { host: string; /** When a page there last loaded the chat box; null means never. */ seenAt: string | null }
+/** The website a request belongs to. Undefined: it may not use the chat. Null: our test page, which can also name one of the shop's websites to be tried. */
+export function siteFor(shop: Shop, host: string, wanted: unknown): Site | null | undefined {
+  if (host !== TEST_PAGE_HOST) return shop.sites.find((s) => s.host === host);
+  return shop.sites.find((s) => s.host === wanted) ?? null;
+}
 
 export async function sitesOf(db: SupabaseClient, merchantId: string): Promise<Site[]> {
-  const { data, error } = await db.from('website_sites').select('host, last_seen_at').eq('merchant_id', merchantId).order('created_at', { ascending: true });
+  const { data, error } = await db.from('website_sites').select('host, name, last_seen_at').eq('merchant_id', merchantId).order('created_at', { ascending: true });
   if (error) throw new Error(`websites not read: ${error.message}`);
-  return (data as { host: string; last_seen_at: string | null }[]).map((r) => ({ host: r.host, seenAt: r.last_seen_at }));
+  return (data as { host: string; name: string | null; last_seen_at: string | null }[]).map((r) => ({ host: r.host, name: r.name, seenAt: r.last_seen_at }));
 }
 
 /** Called on every page view, written at most every ten minutes. It only informs, so it never holds up or fails the page. */
@@ -76,7 +81,7 @@ export async function openShop(db: SupabaseClient, id: string): Promise<Shop | n
   if (merchant.error) throw new Error(`website chat lookup failed: ${merchant.error.message}`);
   const m = merchant.data as { business_name: string | null; status: string; settings: { botEnabled?: boolean; websiteChat?: { enabled?: unknown } } | null } | null;
   const on = !!m && m.status !== 'suspended' && m.settings?.botEnabled !== false && m.settings?.websiteChat?.enabled === true && !isUnpaid(await getSubscription(db, id));
-  const shop = on ? { merchantId: id, name: m.business_name ?? 'Shop', sites: [TEST_PAGE_HOST, ...(await sitesOf(db, id)).map((s) => s.host)] } : null;
+  const shop = on ? { merchantId: id, name: m.business_name ?? 'Shop', sites: await sitesOf(db, id) } : null;
   if (shops.size > 1000) shops.clear(); // ids come from outside: made-up ones must not fill the memory
   shops.set(id, { until: Date.now() + SHOP_TTL_MS, shop });
   return shop;

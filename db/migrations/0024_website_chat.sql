@@ -1,16 +1,18 @@
 -- 0024_website_chat.sql — chats from the merchant's own website, next to the WhatsApp ones.
 --
 -- A website visitor is a customer whose wa_id is 'web:<hash of a key only their browser holds>'.
--- Their chat, messages and orders use the existing tables. Three things are new:
+-- Their chat, messages and orders use the existing tables. Four things are new:
 --   * conversations.channel, so each channel can be counted and shown on its own.
 --   * the AI counter accepts 'web:<merchant id>' in place of a WhatsApp number, so website chats
 --     have a daily AI limit too. They never add to outbound_count: no WhatsApp message is sent.
---   * website_sites: the addresses a shop's chat may answer on.
+--   * website_sites: the addresses a shop's chat may answer on, each with its own name if wanted.
+--   * products.sites: the websites a product is sold on, for a shop with a clothes site and a shoe site.
 --
 -- Additive, and every existing chat is 'whatsapp'. Apply BEFORE deploying the code that writes it.
 
 alter table conversations
-  add column channel text not null default 'whatsapp' check (channel in ('whatsapp', 'website'));
+  add column channel text not null default 'whatsapp' check (channel in ('whatsapp', 'website')),
+  add column site text;                              -- the website the chat came from, 'shop.pk'; kept when that website is removed
 create index idx_conversations_website on conversations (merchant_id, last_message_at) where channel = 'website';
 
 -- The address is the key, so one website belongs to one shop. last_seen_at: when a page there last
@@ -18,12 +20,16 @@ create index idx_conversations_website on conversations (merchant_id, last_messa
 create table website_sites (
   host         text primary key,                     -- 'shop.pk', no www and no path
   merchant_id  uuid not null references merchants(id) on delete cascade,
+  name         text,                                 -- shown to its visitors; null means the shop's own name
   created_at   timestamptz not null default now(),
   last_seen_at timestamptz
 );
 create index idx_website_sites_merchant on website_sites (merchant_id);
 alter table website_sites enable row level security;
 grant select, insert, update, delete on website_sites to service_role;
+
+-- Null: every website, also one added later. A list: only those; empty: none. WhatsApp sells every product.
+alter table products add column sites text[];
 
 -- The founders are told when a shop adds a website.
 alter table platform_notifications drop constraint platform_notifications_kind_check;
