@@ -1,12 +1,14 @@
 // P7 (FR-P7.4): the merchant's billing page. Own route file with its own auth hook (Part 0.3).
 import type { FastifyInstance } from 'fastify';
-import { PLANS } from '@app/shared';
+import { PLANS, WEBSITE_PACK_MESSAGES } from '@app/shared';
 import { loadConfig } from '../config';
 import { getServiceClient } from '../lib/supabase';
 import { forbid, isManager, requireMerchant } from '../lib/auth';
 import { botMode, conversationsThisMonth, getSubscription, isPlan, planPricePaisa, trialMessagesSent } from '../lib/billing';
 import { getUsage } from '../lib/usage';
 import { notifyPlatform } from '../lib/notify';
+import { openFor, websiteAccess } from '../web-chat/access';
+import { websiteMessages } from '../web-chat/messages';
 
 const MAX_REFERENCE = 80;
 
@@ -16,12 +18,14 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/v1/admin/billing', async (req, reply) => {
     const mid = req.merchantCtx!.merchantId;
-    const [sub, m, convs, usage, invoices] = await Promise.all([
+    const [sub, m, convs, usage, website, invoices] = await Promise.all([
       getSubscription(db, mid),
       db.from('merchants').select('status, settings, plan').eq('id', mid).maybeSingle(),
       conversationsThisMonth(db, mid),
       getUsage(db, mid),
-      db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, status, reference, claimed_at, paid_at, created_at').eq('merchant_id', mid).order('period_start', { ascending: false }).limit(24),
+      // Only for a shop that has the website bot, and never a reason for this page to fail.
+      websiteAccess(db).then((a) => (openFor(a, mid) ? websiteMessages(db, mid) : null)).catch(() => null),
+      db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, status, reference, claimed_at, paid_at, website_messages, created_at').eq('merchant_id', mid).order('period_start', { ascending: false }).limit(24),
     ]);
     const plan = sub?.plan ?? (m.data?.plan as 'pilot' | 'basic' | 'pro' | undefined) ?? 'pilot';
     // The free trial ends at its date or at its message limit, whichever comes first; the page shows both.
@@ -33,6 +37,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       trial,
       usage: { month: usage.month, conversations: convs, outbound: usage.outbound, freeQuota: usage.freeQuota },
       ...botMode(m.data ?? {}, sub, convs),
+      website: website && { ...website, pack: { messages: WEBSITE_PACK_MESSAGES, pricePaisa: loadConfig().WEBSITE_PACK_PRICE_PAISA } },
       invoices: invoices.data ?? [],
       plans: (['pilot', 'basic', 'pro'] as const).map((p) => ({ id: p, label: PLANS[p].label, conversations: PLANS[p].conversations, pricePaisa: planPricePaisa(p) })),
       bankDetails: loadConfig().PLATFORM_BANK_DETAILS,
@@ -61,6 +66,14 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
     const same = await db.from('invoices').select('id').match(due).maybeSingle();
     if (!same.data) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'no due invoice with that id' } });
     return reply.send({ ok: true, unchanged: true });
+  });
+
+  /** Changed their mind about extra website messages. Only those, and only before "I've paid": a plan's invoice cannot be cancelled here. */
+  app.post('/api/v1/admin/invoices/:id/cancel', async (req, reply) => {
+    if (!isManager(req.merchantCtx!)) return forbid(reply);
+    const { data } = await db.from('invoices').update({ status: 'void' }).match({ id: (req.params as { id: string }).id, merchant_id: req.merchantCtx!.merchantId, status: 'due' }).is('reference', null).gt('website_messages', 0).select('id').maybeSingle();
+    if (!data) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'nothing to cancel here' } });
+    return reply.send({ ok: true });
   });
 
   /** No self-service upgrade yet: the request is recorded and the platform console applies it. */

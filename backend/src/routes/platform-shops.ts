@@ -5,13 +5,14 @@
 // unread_count the way the merchant's inbox does. The one write is the audit row every look leaves
 // (rule 3): we are the processor for buyer data, and this is the record of who looked at what.
 import type { FastifyInstance, FastifyReply } from 'fastify';
-import { PLANS, WEBSITE_CHATS_PER_MONTH, type Plan } from '@app/shared';
+import { PLANS, type Plan } from '@app/shared';
 import { loadConfig } from '../config';
 import { getServiceClient } from '../lib/supabase';
 import { logger } from '../lib/logger';
 import { requirePlatformAdmin } from '../lib/auth';
 import { botMode, conversationsThisMonth, getSubscription, isUnpaid, planPricePaisa } from '../lib/billing';
 import { sitesOf, websiteAccess } from '../web-chat/access';
+import { websiteMessages } from '../web-chat/messages';
 import { sellingStatus } from '../lib/selling';
 import { computeFloor } from '../negotiation';
 import { coerceDefaults } from '../orchestrator/orchestrator';
@@ -44,7 +45,7 @@ export async function platformShopRoutes(app: FastifyInstance): Promise<void> {
     const m = await shop(id);
     if (!m) return notFound(reply, 'merchant');
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
-    const [members, banks, zones, sub, convs, usage, readiness, connection, invoices, liveChats, midCheckout, ordersCount, chatsCount, productsCount, access, websiteChats, sites] = await Promise.all([
+    const [members, banks, zones, sub, convs, usage, readiness, connection, invoices, liveChats, midCheckout, ordersCount, chatsCount, productsCount, access, messages, sites] = await Promise.all([
       db.from('merchant_users').select('id, email, name, role, is_active').eq('merchant_id', id),
       db.from('bank_accounts').select('id, bank_name, account_title, is_default, is_active').eq('merchant_id', id), // never account_number, iban or branch
       db.from('delivery_zones').select('id, area_name, city, charge, is_serviceable, eta_text').eq('merchant_id', id),
@@ -53,7 +54,7 @@ export async function platformShopRoutes(app: FastifyInstance): Promise<void> {
       getUsage(db, id),
       computeReadiness(db, id),
       getConnectionStatus(db, id),
-      db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, status, reference, claimed_at, paid_at, created_at').eq('merchant_id', id).order('period_start', { ascending: false }).limit(12),
+      db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, status, reference, claimed_at, paid_at, website_messages, created_at').eq('merchant_id', id).order('period_start', { ascending: false }).limit(12),
       // What a suspension would interrupt (shown in the Suspend dialog): chats active in the last day,
       // and buyers in the middle of checkout right now.
       db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', id).neq('status', 'closed').gte('last_message_at', dayAgo),
@@ -63,7 +64,7 @@ export async function platformShopRoutes(app: FastifyInstance): Promise<void> {
       db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', id).neq('status', 'closed'),
       db.from('products').select('id', { count: 'exact', head: true }).eq('merchant_id', id).is('deleted_at', null),
       websiteAccess(db),
-      conversationsThisMonth(db, id, 'website'),
+      websiteMessages(db, id),
       sitesOf(db, id),
     ]);
     const plan = (sub?.plan ?? (m.plan as Plan | undefined) ?? 'pilot') as Plan;
@@ -82,7 +83,7 @@ export async function platformShopRoutes(app: FastifyInstance): Promise<void> {
       selling: sellingStatus({ merchant: m as { status?: string | null; settings?: { botEnabled?: boolean } | null }, subscription: sub, conversationsThisMonth: convs, connection: { status: connection.status, flagReason: connection.flagReason ?? null } }),
       impact: { liveChats: liveChats.count ?? 0, midCheckout: midCheckout.count ?? 0 },
       counts: { orders: ordersCount.count ?? 0, chats: chatsCount.count ?? 0, products: productsCount.count ?? 0 },
-      websiteBot: { on: access.on || !access.saved, open: access.shops.includes(id), plan, unpaid: isUnpaid(sub), sites, chatsThisMonth: websiteChats, limit: WEBSITE_CHATS_PER_MONTH },
+      websiteBot: { on: access.on || !access.saved, open: access.shops.includes(id), plan, unpaid: isUnpaid(sub), sites, messages },
       plans: (['pilot', 'basic', 'pro'] as const).map((p) => ({ id: p, label: PLANS[p].label, conversations: PLANS[p].conversations, pricePaisa: planPricePaisa(p) })),
       readiness,
       connection,

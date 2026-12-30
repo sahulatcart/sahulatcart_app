@@ -15,10 +15,13 @@ export const PLANS: Record<Plan, { label: string; conversations: number; trialDa
 };
 
 /**
- * Website chats a shop gets each month, counted apart from the WhatsApp conversations above (the
- * owner's decision, 2026-12-29). A chat is one visitor who wrote at least one message that month.
+ * Website messages a shop gets each month, counted apart from WhatsApp (the owner's decision, 2026-12-30;
+ * it was 3,000 chats for a day). One message is one a visitor wrote and the bot answered, because each of
+ * those is what the AI costs. The month's messages end with the month; bought ones stay until used.
  */
-export const WEBSITE_CHATS_PER_MONTH = 3000;
+export const WEBSITE_MESSAGES_PER_MONTH = 3000;
+/** Extra messages are sold in packs of this many; the price is WEBSITE_PACK_PRICE_PAISA in the backend's config. */
+export const WEBSITE_PACK_MESSAGES = 1000;
 /** Websites one shop may run the bot on (the owner's decision, 2026-12-30). They share its catalogue and its chats. */
 export const WEBSITES_PER_SHOP = 3;
 

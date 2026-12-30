@@ -23,7 +23,7 @@ interface Detail {
   bankAccounts: { id: string; bank_name: string; account_title: string | null; is_default: boolean; is_active: boolean }[];
   zones: { id: string; area_name: string; city: string | null; charge: number; is_serviceable: boolean; eta_text: string | null }[];
   subscription: { plan: string; status: string; trial_ends_at: string | null; current_period_end: string | null; requested_plan: string | null } | null;
-  invoices: { id: string; plan: string; period_start: string; period_end: string; amount_paisa: number; status: string; reference: string | null }[];
+  invoices: { id: string; plan: string; period_start: string; period_end: string; amount_paisa: number; status: string; reference: string | null; website_messages: number | null }[];
   usage: { outbound: number; freeQuota: number; paidOutbound: number; estimatedCostPaisa: number; llmCallsToday: number; llmDailyCap: number };
   conversationsThisMonth: number;
   limits: { conversations: number };
@@ -181,8 +181,8 @@ export default function PlatformShop() {
           </div>
           {d.invoices.length > 0 && (
             <><div className="divider" /><h3 style={{ marginBottom: 8 }}>Invoices</h3>
-              <div className="table-wrap"><table><thead><tr><th>Period</th><th>Plan</th><th className="num">Amount</th><th>Status</th><th>Reference</th></tr></thead><tbody>
-                {d.invoices.map((i) => <tr key={i.id}><td style={{ whiteSpace: 'nowrap' }}>{day(i.period_start)} to {day(i.period_end)}</td><td>{planName(i.plan)}</td><td className="num">{rs(i.amount_paisa)}</td><td><Pill kind={subTone(i.status)}>{humanize(i.status)}</Pill></td><td className="mono">{i.reference ?? '—'}</td></tr>)}
+              <div className="table-wrap"><table><thead><tr><th>Period</th><th>For</th><th className="num">Amount</th><th>Status</th><th>Reference</th></tr></thead><tbody>
+                {d.invoices.map((i) => <tr key={i.id}><td style={{ whiteSpace: 'nowrap' }}>{i.website_messages ? day(i.period_start) : `${day(i.period_start)} to ${day(i.period_end)}`}</td><td>{i.website_messages ? `${i.website_messages.toLocaleString('en-PK')} website messages` : planName(i.plan)}</td><td className="num">{rs(i.amount_paisa)}</td><td><Pill kind={subTone(i.status)}>{humanize(i.status)}</Pill></td><td className="mono">{i.reference ?? '—'}</td></tr>)}
               </tbody></table></div>
             </>
           )}

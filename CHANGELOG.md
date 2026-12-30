@@ -2,6 +2,31 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-30 — Website chat: 3,000 messages a month, and extra ones for sale (not deployed)
+
+**Asked:** the allowance is 3,000 **messages**, not chats, so that draining it cannot cost us more; a shop that
+runs out can buy more; the month's messages reset, bought ones carry over.
+
+**Now.** Billing shows the month's website messages, what is left of the bought ones, and "Buy more messages":
+an invoice (1,000 for `WEBSITE_PACK_PRICE_PAISA`, Rs 1,000 until the owners set it) paid by bank transfer and
+confirmed in the console like a plan's. With none left, new messages go to the owner, who can still answer.
+
+- **Counting messages made draining the merchant's problem.** With only the old limits one address could use
+  2,400 an hour (60 new chats, 40 answers each), so a month in about an hour and a quarter, and then the
+  messages the shop had paid for. One address now gets 200 answers a day per shop. Many addresses at once
+  would still get through.
+- **The invoice table is shared with the plans**, which saved a second set of screens, and has one trap: the
+  billing job stops a shop with an unpaid invoice. Without a filter an extra pack nobody paid for would have
+  done that. A test covers it, and fails with the filter removed.
+- **Paying is one database function** (`pay_website_messages`): the invoice turns paid and the messages are
+  added together, or neither happens.
+- **A message is counted before the bot answers, not after**, so a visitor who sends ten at once cannot get
+  ten answers for the last one left.
+
+**Checked:** 846 backend tests; both functions in a scratch Postgres (PGlite), also that browsers cannot call
+them; typecheck, lint, the portal's production build; and in a browser: a shop used its last two messages,
+the third went to the owner, it bought 1,000, a founder marked them paid and they were there.
+
 ## 2026-12-30 — Website chat: each website has its own name and products (not deployed)
 
 **Asked:** three websites sharing one catalogue means the bot on a shoe website offers clothes.

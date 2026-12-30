@@ -111,7 +111,9 @@ function PasteGuide({ line, site }: { line: string; site: string }) {
 }
 
 interface Site { host: string; seenAt: string | null }
-interface Mine { shopId: string; name: string; open: boolean; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null })[]; maxSites: number }
+interface Messages { used: number; limit: number; extra: number }
+const count = (x: number) => x.toLocaleString('en-PK');
+interface Mine { messages: Messages; shopId: string; name: string; open: boolean; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null })[]; maxSites: number }
 
 /** "Working" once a page there has loaded the chat box. A week of silence may mean the line is gone, so the date is shown instead. */
 function Seen({ at }: { at: string | null }) {
@@ -208,6 +210,7 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
         <div className="mt-2">
           {b.unpaid && <div className="form-error" role="alert"><span>Your invoice is not paid, so the chat is hidden on your website. It comes back when the invoice is paid: <Link className="link" href="/billing">Billing</Link>.</span></div>}
           {!codOn && <div className="form-error" role="alert"><span>Website orders are cash on delivery only, and yours is turned off. Until you turn it on, the bot hands those orders to you.</span></div>}
+          <div className="help mb-2">{count(b.messages.used)} of {count(b.messages.limit)} messages used this month{b.messages.extra > 0 && <>, and {count(b.messages.extra)} extra left</>}. <Link className="link" href="/billing">Buy more</Link></div>
           <div className="strong" id="web-sites">1. Your website address</div>
           {b.sites.length > 0 && (
             <ul className="site-list" aria-labelledby="web-sites">
@@ -230,7 +233,7 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
               <button className={`btn${b.sites.length ? ' ghost' : ''}`} disabled={busy || !site.trim()}>{b.sites.length ? <><Plus aria-hidden /> Add</> : 'Next'}</button>
             </form>
           )}
-          <div className="help">Up to {b.maxSites} websites. The bot answers only on these, with or without www. Each can have its own name and products; delivery charges, your policies and the monthly chats are shared.</div>
+          <div className="help">Up to {b.maxSites} websites. The bot answers only on these, with or without www. Each can have its own name and products; delivery charges, your policies and the monthly messages are shared.</div>
           {todo
             ? <PasteGuide key={todo} line={line} site={todo} />
             : hosts[0] && <details className="mt-2"><summary className="link">Show my line and the steps again</summary><PasteGuide line={line} site={hosts[0]} /></details>}
@@ -326,7 +329,7 @@ export function ProductSoldOn({ id }: { id: string }) {
 }
 
 interface ShopAccess { open: boolean; plan: string; unpaid: boolean; sites: Site[] }
-export interface ShopWebsiteBot extends ShopAccess { on: boolean; chatsThisMonth: number; limit: number }
+export interface ShopWebsiteBot extends ShopAccess { on: boolean; messages: Messages }
 
 /** What the founders need beside the switch. It never blocks them: a shop on any plan can be opened. */
 function AccessFacts({ s }: { s: ShopAccess }) {
@@ -365,7 +368,7 @@ export function WebsiteBotShop({ shopId, name, bot, own, onSaved }: { shopId: st
         <div>
           <div className="t"><Globe size={16} aria-hidden /> Website bot</div>
           <div className="d">{bot.open
-            ? `Open. The owner sees the on/off button, and has it ${own?.enabled ? 'on' : 'off'}. ${bot.chatsThisMonth.toLocaleString('en-PK')} of ${bot.limit.toLocaleString('en-PK')} chats this month.`
+            ? `Open. The owner sees the on/off button, and has it ${own?.enabled ? 'on' : 'off'}. ${count(bot.messages.used)} of ${count(bot.messages.limit)} messages this month, ${count(bot.messages.extra)} extra left.`
             : `Closed. The owner sees a blurred button and “${bot.plan === 'pro' ? `Contact ${PRODUCT_NAME} for website bot activation` : 'Upgrade to Pro to use the bot on your website'}”.`}</div>
           <div className="mt-1"><AccessFacts s={bot} /></div>
           {!bot.on && <div className="d strong">It is stopped for every shop right now: <Link href="/platform/access" className="link">Access</Link>.</div>}

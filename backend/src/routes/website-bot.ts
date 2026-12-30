@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { WEBSITES_PER_SHOP } from '@app/shared';
+import { WEBSITE_PACK_MESSAGES, WEBSITES_PER_SHOP } from '@app/shared';
 import { loadConfig } from '../config';
 import { forbid, isManager, requireMerchant } from '../lib/auth';
 import { getSubscription, isUnpaid } from '../lib/billing';
@@ -9,6 +9,7 @@ import { notifyPlatform } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
 import { normalizeWebsite } from '../lib/website';
 import { forgetShops, hostOf, openFor, sitesOf, websiteAccess } from '../web-chat/access';
+import { websiteMessages } from '../web-chat/messages';
 
 /** Pages on these belong to many sellers at once and cannot hold our line. */
 const NOT_OWN_SITE = /(^|\.)(facebook\.com|fb\.com|instagram\.com|tiktok\.com|youtube\.com|wa\.me|daraz\.pk|sites\.google\.com)$/;
@@ -54,6 +55,19 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
     forgetShops();
     if (added.length) await notifyPlatform(db, { kind: 'website_added', merchantId: c.merchantId, title: `website bot added to ${added.join(', ')}`, body: `Check that ${added.join(', ')} is this shop's own website. To stop the bot there, turn the shop off in Access.`, data: { sites: added } });
     return reply.send(await state(db, c.merchantId));
+  });
+
+  /** Buy extra messages: an invoice, paid by bank transfer and confirmed by a founder like the plan's. Nothing is added before that. */
+  app.post('/api/v1/admin/website-bot/messages', async (req, reply) => {
+    const c = req.merchantCtx!;
+    if (!isManager(c)) return forbid(reply);
+    const [access, sub] = await Promise.all([websiteAccess(db), getSubscription(db, c.merchantId)]);
+    if (!openFor(access, c.merchantId) || !sub) return reply.code(403).send({ error: { code: 'website_bot_locked', message: 'The website bot is not open for your shop' } });
+    if (isUnpaid(sub)) return reply.code(409).send({ error: { code: 'unpaid', message: 'Pay the invoice of your plan first' } });
+    const at = new Date().toISOString();
+    const { error } = await db.from('invoices').insert({ merchant_id: c.merchantId, subscription_id: sub.id, plan: sub.plan, period_start: at, period_end: at, amount_paisa: loadConfig().WEBSITE_PACK_PRICE_PAISA, website_messages: WEBSITE_PACK_MESSAGES, status: 'due' });
+    if (error && error.code !== '23505') return reply.code(500).send({ error: { code: 'DB', message: 'could not save, try again' } }); // 23505: one is already waiting to be paid
+    return reply.send({ ok: true });
   });
 
   /** What visitors of one website see as the shop's name. Empty: the shop's own name again. */
@@ -106,7 +120,7 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
 
 /** Everything the merchant's row in Settings shows. */
 async function state(db: SupabaseClient, merchantId: string) {
-  const [access, sub, sites, m] = await Promise.all([websiteAccess(db), getSubscription(db, merchantId), sitesOf(db, merchantId), db.from('merchants').select('business_name, plan, settings').eq('id', merchantId).single()]);
+  const [access, sub, sites, messages, m] = await Promise.all([websiteAccess(db), getSubscription(db, merchantId), sitesOf(db, merchantId), websiteMessages(db, merchantId), db.from('merchants').select('business_name, plan, settings').eq('id', merchantId).single()]);
   if (m.error) throw new Error(`shop not read: ${m.error.message}`);
   return {
     shopId: merchantId,
@@ -116,6 +130,7 @@ async function state(db: SupabaseClient, merchantId: string) {
     unpaid: isUnpaid(sub),
     enabled: (m.data.settings as { websiteChat?: { enabled?: unknown } } | null)?.websiteChat?.enabled === true,
     sites,
+    messages,
     maxSites: WEBSITES_PER_SHOP,
   };
 }

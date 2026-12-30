@@ -63,7 +63,9 @@ class Query implements PromiseLike<Result> {
     if (this.op === 'insert') {
       // The unique constraints the code relies on as logic: webhook_events.event_id is the idempotency check, website_sites.host is one shop per website.
       const key = ({ webhook_events: 'event_id', website_sites: 'host' } as Record<string, string>)[this.table];
-      const dup = !!key && [this.payload].flat().some((p) => table.some((r) => r[key] === p[key]));
+      const dup = (!!key && [this.payload].flat().some((p) => table.some((r) => r[key] === p[key])))
+        // 0024 one_due_website_messages
+        || (this.table === 'invoices' && [this.payload].flat().some((p) => p.website_messages && table.some((r) => r.merchant_id === p.merchant_id && r.status === 'due' && r.website_messages)));
       if (dup) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
       rows = [this.payload].flat().map((r) => this.db.add(this.table, r));
     }
@@ -119,6 +121,24 @@ export class FakeDb {
       row.llm_calls = (row.llm_calls_day === this.karachiToday ? row.llm_calls : 0) + (p_llm ?? 0);
       row.llm_calls_day = this.karachiToday;
       return [{ merchant_id: row.merchant_id, outbound_count: row.outbound_count, inbound_count: row.inbound_count, llm_calls: row.llm_calls }];
+    },
+    // db/migrations/0024: the month's allowance first, then the bought messages.
+    take_website_message: ({ p_merchant, p_month, p_limit }) => {
+      const shop = this.rows('merchants').find((m) => m.id === p_merchant)!;
+      let row = this.rows('message_usage').find((u) => u.phone_number_id === `web:${p_merchant}` && u.period_month === p_month);
+      if (!row) row = this.add('message_usage', { merchant_id: p_merchant, phone_number_id: `web:${p_merchant}`, period_month: p_month, outbound_count: 0, inbound_count: 0, llm_calls: 0, llm_calls_day: this.karachiToday });
+      const extra = shop.website_messages_extra ?? 0;
+      if (row.inbound_count < p_limit) return [{ source: 'month', used: ++row.inbound_count, extra }];
+      if (extra > 0) return [{ source: 'extra', used: p_limit, extra: (shop.website_messages_extra = extra - 1) }];
+      return [{ source: 'none', used: p_limit, extra: 0 }];
+    },
+    pay_website_messages: ({ p_invoice, p_by }) => {
+      const inv = this.rows('invoices').find((i) => i.id === p_invoice && i.status === 'due' && i.website_messages);
+      if (!inv) return [];
+      Object.assign(inv, { status: 'paid', paid_at: new Date().toISOString(), marked_by_platform_admin: p_by });
+      const shop = this.rows('merchants').find((m) => m.id === inv.merchant_id)!;
+      shop.website_messages_extra = (shop.website_messages_extra ?? 0) + inv.website_messages;
+      return [{ shop: shop.id, messages: inv.website_messages, amount: inv.amount_paisa, extra: shop.website_messages_extra }];
     },
     create_merchant_for_user: ({ p_auth_user, p_email, p_shop, p_owner, p_phone, p_attestations }) => {
       const mine = this.rows('merchant_users').find((u) => u.auth_user_id === p_auth_user && u.is_active);

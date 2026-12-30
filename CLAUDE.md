@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **57 files, 836 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **57 files, 846 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -377,7 +377,7 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   use it. `products.sites` is null for "every website, also one added later", else the hosts that sell it.
   `notSoldHere()` in the orchestrator takes the others out of the catalogue **and** out of the add-on
   suggestion: a new query for products on a website chat must do the same. WhatsApp sells everything and
-  never reads the column. Delivery charges, the policies text and the monthly chats stay one per shop.
+  never reads the column. Delivery charges, the policies text and the monthly messages stay one per shop.
   `conversations.site` keeps where a chat came from. Our test page can stand in for one website (`x-site`,
   `&site=`); on any real website that header is ignored.
 - **The buttons** are in [components/WebsiteBot.tsx](admin/components/WebsiteBot.tsx): the merchant's row in
@@ -393,8 +393,17 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
 - **Website rules in the orchestrator:** a Pakistani mobile number is one of the delivery details, cash
   on delivery only, no STOP opt-out, no bank instructions. A reply of the owner's and an order update
   need no WhatsApp number and no 24-hour window.
+- **3,000 messages a month, then bought ones, then the owner** (the owner's decision, 2026-12-30;
+  [web-chat/messages.ts](backend/src/web-chat/messages.ts)). One message is one a visitor wrote and the bot
+  answers: `takeMessage()` counts it before the bot runs, never for a resend or a chat the owner has. The
+  month's go first and end with the month; bought ones (`merchants.website_messages_extra`) stay until used.
+  With none left the chat goes to the owner with no AI call; only an order being placed is finished.
+  A pack is an **invoice with `website_messages` set**, claimed and marked paid like any other. It must
+  never act as a plan's invoice: `runBillingJob()` leaves it out when it looks for unpaid ones, and
+  `markInvoicePaid()` hands it to `pay_website_messages()`, which leaves plan and period alone. New code that
+  reads invoices has to choose. `answersPerAddressPerDay` is what keeps one person from using up a shop's month.
 - **Counted apart from WhatsApp:** `conversations.channel` (migration **0024**, apply before deploying),
-  `WEBSITE_CHATS_PER_MONTH` in `shared/src/plans.ts`, the other limits in `LIMITS` in `routes.ts`. AI calls
+  `WEBSITE_MESSAGES_PER_MONTH` in `shared/src/plans.ts`, the other limits in `LIMITS` in `routes.ts`. AI calls
   are counted under the number `web:<merchant id>`; it never adds to `outbound_count`, so the WhatsApp
   meter and the trial are not touched.
 - These routes set CORS headers themselves. They are the one exception to "no CORS".

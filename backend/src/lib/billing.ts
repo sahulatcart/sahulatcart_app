@@ -65,9 +65,9 @@ export function botMode(m: { status?: string | null; settings?: { botEnabled?: b
 export const monthStart = (month = periodMonth()): string => new Date(`${month}-01T00:00:00+05:00`).toISOString();
 
 /** shortcut: counts chats touched this month (inbound or a merchant reply) via last_message_at; upgrade to a SQL count of distinct inbound conversation_ids when a shop nears its limit. */
-export async function conversationsThisMonth(db: SupabaseClient, merchantId: string, channel: 'whatsapp' | 'website' = 'whatsapp'): Promise<number> {
-  const q = db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', merchantId).gte('last_message_at', monthStart());
-  const { count } = await (channel === 'website' ? q.eq('channel', 'website') : q.neq('channel', 'website')); // each channel has its own allowance
+export async function conversationsThisMonth(db: SupabaseClient, merchantId: string): Promise<number> {
+  // Website chats have an allowance of their own, in messages (web-chat/messages.ts).
+  const { count } = await db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', merchantId).gte('last_message_at', monthStart()).neq('channel', 'website');
   return count ?? 0;
 }
 
@@ -104,7 +104,7 @@ async function createInvoice(db: SupabaseClient, sub: Subscription, from: string
   if (existing.data) return null;
   const period_end = addMonths(from, 1);
   const amount_paisa = planPricePaisa(plan);
-  const { data, error } = await db.from('invoices').insert({ merchant_id: sub.merchant_id, subscription_id: sub.id, plan, period_start: from, period_end, amount_paisa, status: 'due' }).select('id').single();
+  const { data, error } = await db.from('invoices').insert({ merchant_id: sub.merchant_id, subscription_id: sub.id, plan, period_start: from, period_end, amount_paisa, website_messages: null, status: 'due' }).select('id').single();
   if (error || !data) { logger.error({ err: error?.message, subscriptionId: sub.id }, 'invoice insert failed'); return null; }
   const bank = loadConfig().PLATFORM_BANK_DETAILS;
   await notify(db, sub.merchant_id, {
@@ -199,7 +199,8 @@ export async function runBillingJob(db: SupabaseClient, now: Date = new Date()):
       }
       const graceEnd = new Date(new Date(sub.current_period_end).getTime() + GRACE_DAYS * DAY).toISOString();
       if (graceEnd <= nowIso) {
-        const due = await db.from('invoices').select('id').eq('subscription_id', sub.id).eq('status', 'due').limit(1).maybeSingle();
+        // Only the plan's own invoice: extra website messages nobody paid for must not stop the shop.
+        const due = await db.from('invoices').select('id').eq('subscription_id', sub.id).eq('status', 'due').is('website_messages', null).limit(1).maybeSingle();
         if (due.data) {
           await db.from('subscriptions').update({ status: 'past_due', updated_at: nowIso }).eq('id', sub.id).eq('status', 'active');
           await notify(db, sub.merchant_id, { type: 'system', title: 'Invoice overdue: the bot is in hand-over mode', body: 'The last invoice is 7 days overdue, so the bot hands every new chat to you. Messages are still stored. Pay and enter the reference in Billing to restore selling.', data: { action: 'past_due', invoiceId: due.data.id } });
@@ -214,6 +215,8 @@ export async function runBillingJob(db: SupabaseClient, now: Date = new Date()):
 
 /** FR-P7.5: the console marks a transfer received: the invoice is paid and the period runs to the invoice's end. */
 export async function markInvoicePaid(db: SupabaseClient, invoiceId: string, adminAuthUserId: string | null, now: Date = new Date()): Promise<{ ok: true } | { ok: false; status: 404 | 409; message: string }> {
+  const kind = await db.from('invoices').select('website_messages').eq('id', invoiceId).maybeSingle();
+  if (kind.data?.website_messages) return payWebsiteMessages(db, invoiceId, adminAuthUserId);
   const { data: paid } = await db.from('invoices').update({ status: 'paid', paid_at: now.toISOString(), marked_by_platform_admin: adminAuthUserId })
     .match({ id: invoiceId, status: 'due' }).select('id, merchant_id, subscription_id, plan, period_start, period_end, amount_paisa').maybeSingle();
   if (!paid) {
@@ -224,6 +227,18 @@ export async function markInvoicePaid(db: SupabaseClient, invoiceId: string, adm
   await db.from('merchants').update({ plan: paid.plan }).eq('id', paid.merchant_id);
   await db.from('audit_log').insert({ merchant_id: paid.merchant_id, actor: 'platform', user_id: adminAuthUserId, action: 'invoice_paid', entity: 'invoice', entity_id: paid.id, diff: { amount_paisa: paid.amount_paisa, period_end: paid.period_end } });
   await notify(db, paid.merchant_id, { type: 'system', title: 'Payment received, thank you', body: `Your ${PLANS[paid.plan as Plan].label} plan runs until ${day(paid.period_end)}. The bot is selling again.`, data: { action: 'invoice_paid', invoiceId: paid.id } });
+  return { ok: true };
+}
+
+/** Extra website messages: they are added to what the shop has left, and its plan and period stay as they are. */
+async function payWebsiteMessages(db: SupabaseClient, invoiceId: string, by: string | null): Promise<{ ok: true } | { ok: false; status: 409; message: string }> {
+  const { data, error } = await db.rpc('pay_website_messages', { p_invoice: invoiceId, p_by: by });
+  if (error) throw new Error(`website messages not added: ${error.message}`);
+  const paid = (data as { shop: string; messages: number; amount: number; extra: number }[])[0];
+  if (!paid) return { ok: false, status: 409, message: 'invoice is not due' };
+  const count = (x: number) => x.toLocaleString('en-PK');
+  await db.from('audit_log').insert({ merchant_id: paid.shop, actor: 'platform', user_id: by, action: 'invoice_paid', entity: 'invoice', entity_id: invoiceId, diff: { amount_paisa: paid.amount, website_messages: paid.messages } });
+  await notify(db, paid.shop, { type: 'system', title: 'Payment received, thank you', body: `${count(paid.messages)} website messages added. You have ${count(paid.extra)} extra messages; they stay until used.`, data: { action: 'invoice_paid', invoiceId } });
   return { ok: true };
 }
 

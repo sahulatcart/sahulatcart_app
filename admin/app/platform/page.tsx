@@ -135,7 +135,7 @@ export default function PlatformShops() {
                         <div><span className="strong">{planLabel(plans, m.plan)}</span>{m.subscription?.status === 'trial' && m.subscription.trialEndsAt ? <span className="hint"> · trial to {day(m.subscription.trialEndsAt)}</span> : m.subscription?.currentPeriodEnd && !inv ? <span className="hint"> · paid to {day(m.subscription.currentPeriodEnd)}</span> : null}</div>
                         {inv && (
                           <div className="hint" style={{ color: inv.reference ? 'var(--ink-2)' : 'var(--warning)' }}>
-                            <span style={{ whiteSpace: 'nowrap' }}><Receipt size={13} aria-hidden style={{ verticalAlign: -2 }} /> Owes {rs(inv.amountPaisa)}</span>
+                            <span style={{ whiteSpace: 'nowrap' }}><Receipt size={13} aria-hidden style={{ verticalAlign: -2 }} /> Owes {rs(inv.amountPaisa)}{inv.websiteMessages ? ' for website messages' : ''}</span>
                             <span style={{ display: 'block' }}>{inv.reference ? <>Claimed <span className="mono">{inv.reference}</span> · {ago(inv.claimedAt)}</> : 'Not claimed yet'}</span>
                           </div>
                         )}

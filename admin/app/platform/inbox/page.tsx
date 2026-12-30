@@ -15,7 +15,7 @@ import { ago, changePlan, ChangePlanDialog, MarkPaidDialog, type DueInvoice, typ
 
 type Kind = 'invoice_claimed' | 'plan_requested' | 'whatsapp_attention' | 'job_failed' | 'website_added';
 interface Row { id: string; kind: Kind; merchant_id: string | null; businessName: string | null; ownerPhone: string | null; title: string; body: string; data: Record<string, unknown>; read_at: string | null; created_at: string }
-interface Invoice { id: string; merchant_id: string; businessName: string | null; plan: string; period_start: string; period_end: string; amount_paisa: number; reference: string | null; claimed_at: string | null }
+interface Invoice { id: string; merchant_id: string; businessName: string | null; plan: string; period_start: string; period_end: string; amount_paisa: number; reference: string | null; claimed_at: string | null; website_messages: number | null }
 interface PlanRequest { id: string; merchant_id: string; businessName: string | null; plan: string; requested_plan: string }
 
 const PRODUCT_NAME = process.env.NEXT_PUBLIC_PRODUCT_NAME || 'Sahulatcart';
@@ -114,7 +114,7 @@ export default function PlatformInbox() {
       </div>
 
       <MarkPaidDialog open={!!paying} shop={paying?.row.businessName ?? 'this shop'} onClose={() => setPaying(null)}
-        invoice={paying ? ({ id: paying.inv.id, plan: paying.inv.plan, periodStart: paying.inv.period_start, periodEnd: paying.inv.period_end, amountPaisa: paying.inv.amount_paisa, reference: paying.inv.reference, claimedAt: paying.inv.claimed_at } satisfies DueInvoice) : null}
+        invoice={paying ? ({ id: paying.inv.id, plan: paying.inv.plan, periodStart: paying.inv.period_start, periodEnd: paying.inv.period_end, amountPaisa: paying.inv.amount_paisa, reference: paying.inv.reference, claimedAt: paying.inv.claimed_at, websiteMessages: paying.inv.website_messages } satisfies DueInvoice) : null}
         onDone={async () => { const p = paying!; setPaying(null); toast(`${rs(p.inv.amount_paisa)} from ${p.row.businessName ?? 'the shop'} marked paid`, 'success'); if (!p.row.read_at) await markRead([p.row.id]); load(); }} />
       {applying && (
         <ChangePlanDialog open={!!applying} shop={applying.row.businessName ?? 'this shop'} merchantId={applying.req.merchant_id} current={applying.req.plan} requested={applying.req.requested_plan} plans={plans} onClose={() => setApplying(null)}

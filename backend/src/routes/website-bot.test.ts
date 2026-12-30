@@ -2,6 +2,7 @@
 // does the merchant's own button work. What the chat then does is in web-chat/web-chat.test.ts.
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runBillingJob } from '../lib/billing';
 import { forgetShops } from '../web-chat/access';
 import { FakeDb } from '../test-support/fake-db';
 
@@ -40,7 +41,7 @@ const settings = (id: string) => db.rows('merchants').find((m) => m.id === id)!.
 
 describe('the merchant’s button', () => {
   it('is locked until the founders open the shop, and the server refuses it too', async () => {
-    expect(await mine()).toEqual({ open: false, shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, sites: [], maxSites: 3 });
+    expect(await mine()).toEqual({ open: false, shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, sites: [], messages: { used: 0, limit: 3000, extra: 0 }, maxSites: 3 });
     const r = await turnOn('owner');
     expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'Upgrade to Pro to use the bot on your website' }]);
     // Being on Pro does not open it either: only the founders do.
@@ -161,6 +162,56 @@ describe('what each website sells, and its name', () => {
   });
 });
 
+describe('buying extra messages', () => {
+  const post = (who: string, url: string, payload: object = {}) => app.inject({ method: 'POST', url: `/api/v1${url}`, headers: { authorization: `Bearer jwt.${who}.sig` }, payload });
+  const buy = (who = 'owner') => post(who, '/admin/website-bot/messages');
+  const invoices = () => db.rows('invoices');
+  beforeEach(async () => { await open(ALI); db.add('subscriptions', { merchant_id: ALI, plan: 'pro', status: 'active', current_period_end: '2027-01-20T00:00:00Z' }); });
+
+  it('is an invoice first; the messages come when a founder marks it paid, once, and the plan stays as it is', async () => {
+    expect((await buy()).statusCode).toBe(200);
+    expect((await buy()).statusCode).toBe(200); // a second click does not make a second invoice
+    expect(invoices()).toHaveLength(1);
+    expect(invoices()[0]).toMatchObject({ website_messages: 1000, amount_paisa: 100000, status: 'due' });
+    expect((await mine()).messages.extra).toBe(0);
+
+    expect((await post('founder', `/platform/invoices/${invoices()[0]!.id}/paid`)).statusCode).toBe(200);
+    expect((await post('founder', `/platform/invoices/${invoices()[0]!.id}/paid`)).statusCode).toBe(409);
+    expect((await mine()).messages.extra).toBe(1000);
+    expect(db.rows('subscriptions')[0]).toMatchObject({ plan: 'pro', status: 'active', current_period_end: '2027-01-20T00:00:00Z' });
+    expect((await call('owner', 'GET', '/admin/billing')).json().website).toEqual({ used: 0, limit: 3000, extra: 1000, pack: { messages: 1000, pricePaisa: 100000 } });
+  });
+
+  it('left unpaid, it never stops the shop', async () => {
+    await buy();
+    await runBillingJob(db.client, new Date('2027-02-10T00:00:00Z')); // the plan's own period is over too, and invoiced
+    const plan = invoices().find((i) => !i.website_messages)!;
+    plan.status = 'paid';
+    db.rows('subscriptions')[0]!.status = 'active';
+    await runBillingJob(db.client, new Date('2027-02-10T00:00:00Z'));
+    expect(db.rows('subscriptions')[0]!.status).toBe('active');
+  });
+
+  it('can be cancelled until the owner says it is paid; a plan’s invoice cannot', async () => {
+    await buy();
+    const plan = db.add('invoices', { merchant_id: ALI, status: 'due', reference: null, website_messages: null });
+    expect((await post('owner', `/admin/invoices/${plan.id}/cancel`)).statusCode).toBe(404);
+    expect((await post('other', `/admin/invoices/${invoices()[0]!.id}/cancel`)).statusCode).toBe(404);
+    expect((await post('owner', `/admin/invoices/${invoices()[0]!.id}/cancel`)).statusCode).toBe(200);
+    expect(invoices().map((i) => i.status)).toEqual(['void', 'due']);
+    await buy();
+    invoices().at(-1)!.reference = 'TRX 1';
+    expect((await post('owner', `/admin/invoices/${invoices().at(-1)!.id}/cancel`)).statusCode).toBe(404);
+  });
+
+  it('is not for staff, a shop that is not open, or one that has not paid its plan', async () => {
+    expect([(await buy('staff')).statusCode, (await buy('other')).statusCode]).toEqual([403, 403]);
+    db.rows('subscriptions')[0]!.status = 'past_due';
+    expect((await buy()).statusCode).toBe(409);
+    expect(invoices()).toHaveLength(0);
+  });
+});
+
 describe('the founders’ switches', () => {
   it('belong to the founders, and each change is on record', async () => {
     for (const [method, url] of [['GET', '/platform/website-bot'], ['PUT', '/platform/website-bot'], ['PUT', `/platform/merchants/${ALI}/website-bot`]] as const) {
@@ -204,6 +255,6 @@ describe('the founders’ switches', () => {
     await open(ALI);
     db.add('subscriptions', { merchant_id: ALI, plan: 'basic', status: 'past_due' });
     const { websiteBot } = (await call('founder', 'GET', `/platform/merchants/${ALI}`)).json();
-    expect(websiteBot).toEqual({ on: true, open: true, plan: 'basic', unpaid: true, sites: [], chatsThisMonth: 0, limit: 3000 });
+    expect(websiteBot).toEqual({ on: true, open: true, plan: 'basic', unpaid: true, sites: [], messages: { used: 0, limit: 3000, extra: 0 } });
   });
 });

@@ -226,7 +226,7 @@ function toPricing(p: CatalogItem): ProductPricing {
 
 type Ctx = Record<string, unknown>;
 
-const ORDER_FLOW_STATES: BotState[] = ['collecting_delivery', 'selecting_payment', 'confirming', 'awaiting_payment_proof'];
+export const ORDER_FLOW_STATES: BotState[] = ['collecting_delivery', 'selecting_payment', 'confirming', 'awaiting_payment_proof'];
 /** The steps of an order that is not placed yet. Left alone for a day, the order being built is dropped. */
 const UNPLACED_STEPS: BotState[] = ['collecting_delivery', 'selecting_payment', 'confirming'];
 const DAY_MS = 24 * 60 * 60_000;

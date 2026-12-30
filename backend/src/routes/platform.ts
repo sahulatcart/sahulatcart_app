@@ -47,7 +47,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
         // Console triage (2026-10-14): one shop's whole state in its own row.
         getSubscription(db, m.id),
         conversationsThisMonth(db, m.id),
-        db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, reference, claimed_at').eq('merchant_id', m.id).eq('status', 'due').order('created_at', { ascending: true }).limit(1).maybeSingle(),
+        db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, reference, claimed_at, website_messages').eq('merchant_id', m.id).eq('status', 'due').order('created_at', { ascending: true }).limit(1).maybeSingle(),
       ]);
       const connection = num.data ? { status: num.data.status as string, phone: num.data.phone_e164, quality: num.data.quality_rating, flagReason: num.data.flag_reason } : { status: 'none' };
       const suspension = (m.settings as { suspension?: { reason?: string; at?: string } } | null)?.suspension ?? null;
@@ -62,7 +62,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
         connection,
         selling: sellingStatus({ merchant: m, subscription: sub, conversationsThisMonth: convs, connection }),
         subscription: sub ? { status: sub.status, plan: sub.plan, requestedPlan: sub.requested_plan, trialEndsAt: sub.trial_ends_at, currentPeriodEnd: sub.current_period_end } : null,
-        dueInvoice: due.data ? { id: due.data.id, plan: due.data.plan, periodStart: due.data.period_start, periodEnd: due.data.period_end, amountPaisa: due.data.amount_paisa, reference: due.data.reference, claimedAt: due.data.claimed_at } : null,
+        dueInvoice: due.data ? { id: due.data.id, plan: due.data.plan, periodStart: due.data.period_start, periodEnd: due.data.period_end, amountPaisa: due.data.amount_paisa, reference: due.data.reference, claimedAt: due.data.claimed_at, websiteMessages: due.data.website_messages } : null,
         lastInboundAt: conv.data?.last_message_at ?? null,
         ordersThisMonth: orders.count ?? 0,
         outboundThisMonth: (usage.data ?? []).reduce((s, u) => s + (u.outbound_count ?? 0), 0),
@@ -103,7 +103,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
   // ── P7 (FR-P7.5): invoices and plan changes ──
   app.get('/api/v1/platform/invoices', async (_req, reply) => {
     const [invoices, requests] = await Promise.all([
-      db.from('invoices').select('id, merchant_id, plan, period_start, period_end, amount_paisa, status, reference, claimed_at, created_at, merchants(business_name)').eq('status', 'due').order('created_at', { ascending: true }).limit(200),
+      db.from('invoices').select('id, merchant_id, plan, period_start, period_end, amount_paisa, status, reference, claimed_at, website_messages, created_at, merchants(business_name)').eq('status', 'due').order('created_at', { ascending: true }).limit(200),
       db.from('subscriptions').select('id, merchant_id, plan, status, requested_plan, current_period_end, trial_ends_at, merchants(business_name)').not('requested_plan', 'is', null).limit(200),
     ]);
     const name = (r: { merchants?: { business_name?: string } | null }) => r.merchants?.business_name ?? null;

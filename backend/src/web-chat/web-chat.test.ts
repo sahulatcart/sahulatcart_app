@@ -2,7 +2,7 @@
 // shared stand-in. The WhatsApp client is the real one, because the switch to the website is in it;
 // nothing here may reach the network.
 import type { FastifyInstance } from 'fastify';
-import { WEBSITE_CHATS_PER_MONTH } from '@app/shared';
+import { WEBSITE_MESSAGES_PER_MONTH } from '@app/shared';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { conversationsThisMonth } from '../lib/billing';
 import { bucketFor } from '../lib/rate-limit';
@@ -11,6 +11,7 @@ import { FakeDb } from '../test-support/fake-db';
 import { h, resetMocks, type Script } from '../test-support/flow-mocks';
 import { forgetShops } from './access';
 import type { WebMessage } from './channel';
+import { websiteMessages } from './messages';
 import { LIMITS } from './routes';
 
 const db = new FakeDb();
@@ -146,13 +147,13 @@ describe('an order from the website', () => {
     expect(db.rows('conversations')[0]).toMatchObject({ channel: 'website', merchant_id: ALI });
   });
 
-  it('uses no WhatsApp message, but its AI calls are counted', async () => {
+  it('uses no WhatsApp message, but its own messages and AI calls are counted', async () => {
     await readBack();
     expect(db.rows('message_usage')).toHaveLength(1);
-    expect(db.rows('message_usage')[0]).toMatchObject({ merchant_id: ALI, phone_number_id: `web:${ALI}`, outbound_count: 0, inbound_count: 0 });
+    expect(db.rows('message_usage')[0]).toMatchObject({ merchant_id: ALI, phone_number_id: `web:${ALI}`, outbound_count: 0, inbound_count: 3 });
     expect(db.rows('message_usage')[0]!.llm_calls).toBeGreaterThan(0);
     expect(await conversationsThisMonth(db.client, ALI)).toBe(0);
-    expect(await conversationsThisMonth(db.client, ALI, 'website')).toBe(1);
+    expect(await websiteMessages(db.client, ALI)).toEqual({ used: 3, limit: 3000, extra: 0 });
   });
 
   it('hands the chat to the owner when the shop does not take cash on delivery', async () => {
@@ -307,17 +308,66 @@ describe('limits', () => {
     expect(db.rows('notifications').at(-1)).toMatchObject({ type: 'takeover_request' });
   });
 
-  it('starts no new chat once the month’s chats are used, and never cuts off an open one', async () => {
-    await say('salam', chatter);
-    for (let i = 2; i < WEBSITE_CHATS_PER_MONTH; i++) db.add('conversations', { merchant_id: ALI, channel: 'website', last_message_at: new Date().toISOString() });
-    key = 'c'.repeat(64);
-    after = undefined;
-    expect((await say('salam', chatter)).text).toBe('Ji.'); // the last one of the month
-    expect(db.rows('notifications').at(-1)!.title).toBe('Website chats used up for this month');
-    expect((await post({ text: 'salam' }, { key: 'd'.repeat(64) })).json().messages[0].text).toContain('Maazrat');
-    key = KEY;
-    after = undefined;
-    expect((await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' })).text).toContain('2500');
+  describe('the messages of the month', () => {
+    const usage = () => db.rows('message_usage')[0]!;
+    const titles = () => db.rows('notifications').map((n) => n.title);
+    const other = (n: number) => { key = n.toString(16).padStart(64, 'e'); after = undefined; };
+    beforeEach(() => { db.add('message_usage', { merchant_id: ALI, phone_number_id: `web:${ALI}`, period_month: '2026-09', outbound_count: 0, inbound_count: 0, llm_calls: 0, llm_calls_day: db.karachiToday }); });
+
+    it('counts what the bot answers, once each, and not what the owner answers', async () => {
+      h.next = chatter;
+      await post({ id: 'same-message', text: 'salam' });
+      await post({ id: 'same-message', text: 'salam' });
+      expect(usage().inbound_count).toBe(1);
+      db.rows('conversations')[0]!.status = 'human_takeover';
+      await post({ text: 'malik?' });
+      expect(usage().inbound_count).toBe(1);
+    });
+
+    it('uses the month’s first, then the bought ones, then gives chats to the owner with no AI call', async () => {
+      usage().inbound_count = WEBSITE_MESSAGES_PER_MONTH - 1;
+      shopRow(ALI).website_messages_extra = 1;
+      expect((await say('salam', chatter)).text).toBe('Ji.');
+      expect(titles()).toEqual(['Website messages used up for this month']);
+      expect(db.rows('notifications')[0]!.body).toContain('1 extra messages');
+      expect((await say('aur?', chatter)).text).toBe('Ji.');
+      expect(titles().at(-1)).toBe('Extra website messages used up');
+      expect(await websiteMessages(db.client, ALI)).toEqual({ used: 3000, limit: 3000, extra: 0 });
+
+      h.reads = 0;
+      other(1); // a new visitor is not lost either: the owner gets the chat
+      expect((await say('salam', chatter)).text).toContain('malik');
+      expect(h.reads).toBe(0);
+      expect(db.rows('conversations').at(-1)!.status).toBe('human_takeover');
+      expect(db.rows('notifications').at(-1)!.body).toContain('used up');
+      expect(await websiteMessages(db.client, ALI)).toEqual({ used: 3000, limit: 3000, extra: 0 });
+    });
+
+    it('starts again on the 1st, and keeps the bought ones', async () => {
+      Object.assign(usage(), { inbound_count: WEBSITE_MESSAGES_PER_MONTH, period_month: '2026-08' });
+      shopRow(ALI).website_messages_extra = 600;
+      await say('salam', chatter);
+      expect(await websiteMessages(db.client, ALI)).toEqual({ used: 1, limit: 3000, extra: 600 });
+    });
+
+    it('finishes an order that is being placed when they run out', async () => {
+      await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' });
+      await say('theek hai', { kind: 'shopping', shop: 'order' });
+      usage().inbound_count = WEBSITE_MESSAGES_PER_MONTH;
+      const back = await say('Ahmed, House 5, Johar Town Lahore, 0301-7654321', { kind: 'shopping', delivery: { ...ADDRESS, phone: '0301-7654321' } });
+      expect((await say('Confirm', {}, { buttonId: back.buttons![0]!.id })).text).toContain('confirm');
+      expect(db.rows('orders')[0]!.status).toBe('confirmed');
+    });
+
+    it('one internet address cannot use up a shop’s month', async () => {
+      h.next = chatter;
+      for (let n = 0; n < LIMITS.answersPerAddressPerDay; n++) await post({ text: 'x' }, { key: (n % 40).toString(16).padStart(64, 'f'), ip: '198.51.100.7' });
+      const used = usage().inbound_count;
+      expect(used).toBeLessThanOrEqual(LIMITS.answersPerAddressPerDay);
+      expect((await post({ text: 'x' }, { key: '9'.repeat(64), ip: '198.51.100.7' })).json().messages[0].text).toContain('Maazrat');
+      expect(usage().inbound_count).toBe(used);
+      expect((await post({ text: 'x' }, { key: '8'.repeat(64), ip: '198.51.100.8' })).json().messages.at(-1).text).toBe('Ji.');
+    });
   });
 
   it('one internet address cannot open chats without end', async () => {

@@ -1,16 +1,16 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
-import { WEBSITE_CHATS_PER_MONTH } from '@app/shared';
-import { conversationsThisMonth } from '../lib/billing';
+import type { BotState } from '@app/shared';
 import { serialize } from '../lib/keyed-queue';
 import { logger } from '../lib/logger';
 import { notify } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
-import { runOrchestrator } from '../orchestrator/orchestrator';
+import { ORDER_FLOW_STATES, runOrchestrator } from '../orchestrator/orchestrator';
 import type { NormalizedMessage } from '../whatsapp/types';
 import { hostOf, markSeen, openShop, siteFor, type Shop, type Site } from './access';
 import { readChat, visitorId, type WebMessage } from './channel';
+import { takeMessage } from './messages';
 
 /**
  * What the chat box on a shop's website calls (site/widget.js). Everything a visitor sends is untrusted.
@@ -24,11 +24,14 @@ import { readChat, visitorId, type WebMessage } from './channel';
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
-/** Every limit but the monthly one, which is WEBSITE_CHATS_PER_MONTH in shared/src/plans.ts. */
-export const LIMITS = { messagesPerMinute: 10, answersPerDay: 40, newChatsPerHour: 60 };
+/**
+ * Every limit but the monthly one (messages.ts). The address limits keep one person from using up a shop's
+ * month. Mobile networks put many customers behind one address, so they are wide, and counted per shop.
+ */
+export const LIMITS = { messagesPerMinute: 10, answersPerDay: 40, newChatsPerHour: 60, answersPerAddressPerDay: 200 };
 
 const SLOW_DOWN = 'Thoda ruk kar likhein, shukriya.';
-const NO_NEW_CHATS = 'Maazrat, is waqt chat par jawab nahi de sakte. Baraye meharbani shop se phone ya WhatsApp par rabta karein.';
+const NOT_NOW = 'Maazrat, is waqt chat par jawab nahi de sakte. Baraye meharbani shop se phone ya WhatsApp par rabta karein.';
 const OWNER_WILL_REPLY = 'Shukriya! Baqi baat malik khud karenge, thodi dair mein yahin reply aayega.';
 
 const Incoming = z.object({
@@ -43,15 +46,14 @@ const KEY_RE = /^[0-9a-f]{64}$/;
 
 // shortcut: in memory, so a restart forgets it and it holds for one backend instance only; move it to
 // Postgres together with the other in-process counters (CLAUDE.md, "Inbound message pipeline").
-const opened = new Map<string, { n: number; until: number }>();
-/** Mobile networks put many people behind one address, so it is counted per shop, not over all shops. */
-function tooManyNew(shop: Shop, ip: string): boolean {
+const counts = new Map<string, { n: number; until: number }>();
+/** Counts one more under this key; true once that is over the limit. */
+function tooMany(key: string, limit: number, ms: number): boolean {
   const now = Date.now();
-  if (opened.size > 10_000) for (const [k, v] of opened) if (v.until < now) opened.delete(k);
-  const key = `${shop.merchantId}:${ip}`;
-  const o = opened.get(key);
-  if (!o || o.until < now) { opened.set(key, { n: 1, until: now + HOUR }); return false; }
-  return ++o.n > LIMITS.newChatsPerHour;
+  if (counts.size > 10_000) for (const [k, v] of counts) if (v.until < now) counts.delete(k);
+  const c = counts.get(key);
+  if (!c || c.until < now) { counts.set(key, { n: 1, until: now + ms }); return false; }
+  return ++c.n > limit;
 }
 
 interface Chat { id: string; customer_id: string; status: string; current_state: string; context: Record<string, unknown> | null }
@@ -77,24 +79,10 @@ async function newChat(db: SupabaseClient, merchantId: string, customerId: strin
 
 /** A visitor's first message. Null when no new chat may start; chats already open are never cut off. */
 async function startChat(db: SupabaseClient, shop: Shop, site: Site | null, waId: string, ip: string): Promise<Chat | null> {
-  if (tooManyNew(shop, ip)) return null;
-  const used = await conversationsThisMonth(db, shop.merchantId, 'website');
-  if (used >= WEBSITE_CHATS_PER_MONTH) return null;
+  if (tooMany(`new:${shop.merchantId}:${ip}`, LIMITS.newChatsPerHour, HOUR)) return null;
   const customer = await db.from('customers').insert({ merchant_id: shop.merchantId, wa_id: waId, name: 'Website visitor' }).select('id').single();
   if (customer.error) throw new Error(`website visitor not created: ${customer.error.message}`);
-  const chat = await newChat(db, shop.merchantId, customer.data.id as string, site);
-  if (used + 1 === WEBSITE_CHATS_PER_MONTH * 0.8 || used + 1 === WEBSITE_CHATS_PER_MONTH) {
-    const full = used + 1 === WEBSITE_CHATS_PER_MONTH;
-    await notify(db, shop.merchantId, {
-      type: 'system',
-      title: full ? 'Website chats used up for this month' : '80% of website chats used',
-      body: full
-        ? `All ${WEBSITE_CHATS_PER_MONTH} website chats of this month are used. New visitors are asked to call or WhatsApp you until the 1st. Open chats continue.`
-        : `${used + 1} of ${WEBSITE_CHATS_PER_MONTH} website chats used this month.`,
-      data: { action: 'website_usage' },
-    });
-  }
-  return chat;
+  return newChat(db, shop.merchantId, customer.data.id as string, site);
 }
 
 interface Answer { messages: WebMessage[]; /** The owner has this chat: the chat box then asks for news more often. */ live: boolean }
@@ -152,7 +140,8 @@ export async function webChatRoutes(app: FastifyInstance): Promise<void> {
 async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: string, ip: string, msg: z.infer<typeof Incoming>): Promise<Answer> {
   const { merchantId } = shop;
   const chat = (await chatOf(db, merchantId, waId, site)) ?? (await startChat(db, shop, site, waId, ip));
-  if (!chat) return aside(NO_NEW_CHATS);
+  if (!chat) return aside(NOT_NOW);
+  const bot = chat.status === 'bot_active';
 
   const recent = await db.from('messages').select('wa_message_id, direction, sender, created_at').eq('conversation_id', chat.id).order('created_at', { ascending: false }).limit(200);
   if (recent.error) throw new Error(`website chat history failed: ${recent.error.message}`);
@@ -167,14 +156,19 @@ async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: str
 
   if (at < 0) {
     if (since(MINUTE).filter((m) => m.direction === 'inbound').length >= LIMITS.messagesPerMinute) return aside(SLOW_DOWN);
+    if (bot && tooMany(`answer:${merchantId}:${ip}`, LIMITS.answersPerAddressPerDay, DAY)) return aside(NOT_NOW);
     const saved = await db.from('messages').insert({ conversation_id: chat.id, merchant_id: merchantId, direction: 'inbound', sender: 'customer', type, raw_type: type, body: msg.text, wa_message_id: messageId, status: 'delivered' });
     if (saved.error) throw new Error(`website message not saved: ${saved.error.message}`);
     await db.from('conversations').update({ last_message_at: new Date().toISOString(), window_expires_at: new Date(Date.now() + DAY).toISOString() }).eq('id', chat.id);
   }
 
   if (!answered) { // sent again with no answer yet: the server stopped, or failed, in the middle of the first try
-    if (chat.status === 'bot_active' && since(DAY).filter((m) => m.sender === 'bot').length >= LIMITS.answersPerDay) await handToOwner(db, merchantId, chat);
-    else {
+    if (bot && since(DAY).filter((m) => m.sender === 'bot').length >= LIMITS.answersPerDay) {
+      await handToOwner(db, merchantId, chat, `A website visitor has had ${LIMITS.answersPerDay} answers from the bot today, so the bot handed this chat to you.`);
+    // Sent again, it was counted the first time. An order being placed is finished even with no messages left, as on WhatsApp.
+    } else if (bot && at < 0 && !(await takeMessage(db, merchantId)) && !ORDER_FLOW_STATES.includes(chat.current_state as BotState)) {
+      await handToOwner(db, merchantId, chat, 'Your website messages for this month are used up, so the bot handed this chat to you. You can buy more in Billing.');
+    } else {
       const raw = { id: messageId, from: waId, type, ...(msg.buttonId ? { interactive: { button_reply: { id: msg.buttonId, title: msg.text } } } : {}) };
       const message: NormalizedMessage = { waMessageId: messageId, from: waId, type, rawType: type, text: msg.text, profileName: null, raw };
       await runOrchestrator(db, { merchantId, conversationId: chat.id, phoneNumberId: `web:${merchantId}`, customerId: chat.customer_id, customerWaId: waId, site }, message);
@@ -185,14 +179,14 @@ async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: str
 }
 
 /** One visitor may not use up the shop's AI budget: past the day's answers, the owner has the chat. */
-async function handToOwner(db: SupabaseClient, merchantId: string, chat: Chat): Promise<void> {
-  logger.info({ conversationId: chat.id }, 'website chat reached its daily answers');
+async function handToOwner(db: SupabaseClient, merchantId: string, chat: Chat, why: string): Promise<void> {
+  logger.info({ conversationId: chat.id, why }, 'website chat handed to the owner');
   await db.from('conversations').update({ status: 'human_takeover', current_state: 'handoff', context: { ...chat.context, resume_state: chat.current_state } }).eq('id', chat.id);
   await db.from('messages').insert({ conversation_id: chat.id, merchant_id: merchantId, direction: 'outbound', sender: 'bot', type: 'text', body: OWNER_WILL_REPLY, status: 'sent' });
   await notify(db, merchantId, {
     type: 'takeover_request',
     title: 'Bot needs help',
-    body: `A website visitor has had ${LIMITS.answersPerDay} answers from the bot today, so the bot handed this chat to you.`,
+    body: why,
     data: { conversationId: chat.id },
   });
 }

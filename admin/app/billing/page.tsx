@@ -1,9 +1,10 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CreditCard, Landmark, Send } from 'lucide-react';
+import { AlertTriangle, CreditCard, Landmark, Plus, Send } from 'lucide-react';
 import AppShell, { PageHead, Pill, humanize } from '../../components/AppShell';
 import { api, apiError, apiJson, dt, rs } from '../../lib/api';
 import { useToast } from '../../components/Toast';
+import { ConfirmDialog } from '../../components/Dialog';
 
 /** The merchant's billing page (SRS P7, FR-P7.4): plan, dates, usage, invoices, "I've paid", plan request. */
 
@@ -13,9 +14,11 @@ interface Billing {
   limits: { conversations: number };
   trial?: { messagesSent: number; messagesLimit: number } | null;
   usage: { month: string; conversations: number; outbound: number; freeQuota: number };
+  /** The website bot's messages; null while the shop does not have it. */
+  website: { used: number; limit: number; extra: number; pack: { messages: number; pricePaisa: number } } | null;
   mode: 'sell' | 'handoff' | 'off';
   reason: 'suspended' | 'bot_off' | 'past_due' | 'limit' | null;
-  invoices: { id: string; plan: string; period_start: string; period_end: string; amount_paisa: number; status: string; reference: string | null; claimed_at: string | null; paid_at: string | null }[];
+  invoices: { id: string; plan: string; period_start: string; period_end: string; amount_paisa: number; status: string; reference: string | null; claimed_at: string | null; paid_at: string | null; website_messages: number | null }[];
   plans: { id: 'pilot' | 'basic' | 'pro'; label: string; conversations: number; pricePaisa: number }[];
   bankDetails: string;
 }
@@ -40,6 +43,7 @@ export default function BillingPage() {
   const [refs, setRefs] = useState<Record<string, string>>({});
   const [want, setWant] = useState<'basic' | 'pro'>('basic');
   const [busy, setBusy] = useState(false);
+  const [buying, setBuying] = useState(false);
   const load = useCallback(() => apiJson<Billing>('/api/v1/admin/billing').then(setB).catch(() => toast('Could not load billing', 'error')), [toast]);
   useEffect(() => { load(); }, [load]);
 
@@ -48,6 +52,18 @@ export default function BillingPage() {
     const r = await api(`/api/v1/admin/invoices/${id}/claim`, { method: 'POST', body: JSON.stringify({ reference: refs[id] ?? '' }) });
     setBusy(false);
     if (r.ok) { toast('Reference sent. We confirm within one working day.', 'success'); load(); } else toast(await apiError(r), 'error');
+  }
+  async function buy() {
+    setBusy(true);
+    const r = await api('/api/v1/admin/website-bot/messages', { method: 'POST', body: '{}' });
+    setBusy(false);
+    setBuying(false);
+    if (r.ok) { toast('Invoice added below. Pay it, then enter your transfer reference.', 'success'); load(); } else toast(await apiError(r), 'error');
+  }
+  async function cancel(id: string) {
+    setB((cur) => cur && { ...cur, invoices: cur.invoices.map((i) => (i.id === id ? { ...i, status: 'void' } : i)) });
+    const r = await api(`/api/v1/admin/invoices/${id}/cancel`, { method: 'POST', body: '{}' });
+    if (r.ok) toast('Cancelled', 'info'); else { toast(await apiError(r), 'error'); load(); }
   }
   async function request() {
     setBusy(true);
@@ -60,6 +76,8 @@ export default function BillingPage() {
   const plan = b.plans.find((p) => p.id === b.plan)!;
   const s = b.subscription;
   const due = b.invoices.filter((i) => i.status === 'due');
+  const web = b.website;
+  const packDue = due.some((i) => i.website_messages);
 
   return (
     <AppShell>
@@ -91,6 +109,15 @@ export default function BillingPage() {
           {s?.status === 'trial' && b.trial && <Meter label="Free pilot: messages sent" used={b.trial.messagesSent} limit={b.trial.messagesLimit} />}
           <Meter label={`Conversations in ${b.usage.month}`} used={b.usage.conversations} limit={b.limits.conversations} />
           <Meter label="WhatsApp messages sent (free allowance)" used={b.usage.outbound} limit={b.usage.freeQuota} />
+          {web && (
+            <>
+              <Meter label="Website bot messages this month" used={web.used} limit={web.limit} />
+              <div className="row between mt-1">
+                <span className="hint">{web.extra.toLocaleString('en-PK')} extra left. A message is one a visitor wrote and the bot answered.</span>
+                <button type="button" className="btn ghost sm" disabled={busy || packDue} onClick={() => setBuying(true)}><Plus aria-hidden /> {packDue ? 'Invoice waiting below' : 'Buy more messages'}</button>
+              </div>
+            </>
+          )}
           <div className="divider" />
           <div className="form-row">
             <div className="field"><label htmlFor="want">Change plan</label>
@@ -100,7 +127,7 @@ export default function BillingPage() {
             </div>
             <button className="btn ghost" onClick={request} disabled={busy || want === b.plan}><Send aria-hidden /> Ask for this plan</button>
           </div>
-          <div className="hint">Pro also puts the bot on your own website, on up to 3 websites.</div>
+          <div className="hint">Pro also puts the bot on your own website: up to 3 websites, 3,000 messages a month.</div>
           {s?.requestedPlan && <div className="hint">Requested: {humanize(s.requestedPlan)}. We apply it and confirm by notification.</div>}
         </div>
 
@@ -116,12 +143,12 @@ export default function BillingPage() {
         {b.invoices.length === 0 ? <div className="pad hint">No invoices yet. Your first one arrives when the free pilot ends.</div> : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Period</th><th>Plan</th><th className="num">Amount</th><th>Status</th><th>Transfer reference</th></tr></thead>
+              <thead><tr><th>Period</th><th>For</th><th className="num">Amount</th><th>Status</th><th>Transfer reference</th></tr></thead>
               <tbody>
                 {b.invoices.map((i) => (
                   <tr key={i.id}>
-                    <td className="nowrap">{dt(i.period_start)} to {dt(i.period_end)}</td>
-                    <td>{humanize(i.plan)}</td>
+                    <td className="nowrap">{i.website_messages ? dt(i.period_start) : <>{dt(i.period_start)} to {dt(i.period_end)}</>}</td>
+                    <td>{i.website_messages ? `${i.website_messages.toLocaleString('en-PK')} extra website messages` : humanize(i.plan)}</td>
                     <td className="num strong">{rs(i.amount_paisa)}</td>
                     <td><Pill kind={tone(i.status)}>{i.status}</Pill>{i.paid_at && <div className="hint">{dt(i.paid_at)}</div>}</td>
                     <td>
@@ -132,6 +159,7 @@ export default function BillingPage() {
                           <button className="btn sm" disabled={busy || !(refs[i.id] ?? '').trim()} onClick={() => claim(i.id)}>I&apos;ve paid</button>
                         </div>
                       ) : <span className="mono">{i.reference ?? '—'}</span>}
+                      {i.status === 'due' && i.website_messages && !i.reference && <button type="button" className="btn subtle sm mt-1" onClick={() => cancel(i.id)}>Cancel this invoice</button>}
                       {i.status === 'due' && i.reference && <div className="hint">Sent: {i.reference}, awaiting confirmation</div>}
                     </td>
                   </tr>
@@ -141,6 +169,12 @@ export default function BillingPage() {
           </div>
         )}
       </div>
+
+      {web && (
+        <ConfirmDialog open={buying} onClose={() => setBuying(false)} onConfirm={buy} busy={busy} title={`Buy ${web.pack.messages.toLocaleString('en-PK')} more website messages?`} confirmLabel={busy ? 'Adding…' : `Get the invoice, ${rs(web.pack.pricePaisa)}`}>
+          <p className="m0">You get an invoice for {rs(web.pack.pricePaisa)}, paid by bank transfer. The messages are added when we see your payment. They are used after the month&apos;s {web.limit.toLocaleString('en-PK')}, and stay until used.</p>
+        </ConfirmDialog>
+      )}
     </AppShell>
   );
 }
