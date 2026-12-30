@@ -632,6 +632,10 @@ Rules that are easy to break:
   policy's sub-processor table says "USA" for Anthropic. Remove one only with the other.
 - `anthropic.test.ts` stubs the global `fetch` with real `Response`
   objects; the client looks `fetch` up per call for that reason.
+- **A test that counts attempts against a deadline runs on the fake clock** (`vi.useFakeTimers()`),
+  never the real one: with all files running at once a timer fires tens of milliseconds late, and a
+  60 ms margin failed one run in six (2026-12-29, `gemini.test.ts`). Node's `AbortSignal.timeout()`
+  does not follow the fake clock, so such a test replaces it with one built on `setTimeout`.
 
 ### Admin API and portal
 

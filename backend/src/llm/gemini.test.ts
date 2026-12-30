@@ -17,7 +17,11 @@ beforeEach(() => {
   cfg.GEMINI_MODEL = 'gemini-3.5-flash-lite';
   bodies = [];
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe('thinking settings per model', () => {
   it('Gemini 3 and later get thinkingLevel minimal (they refuse thinkingBudget 0, or ignore it)', () => {
@@ -44,16 +48,35 @@ describe('thinking settings per model', () => {
 
 describe('a slow model cannot hold a reply', () => {
   it('abandons an attempt that does not answer, and gives up by the deadline', async () => {
+    // On a fake clock. On the real one this failed about one run in six on a busy machine
+    // (2026-12-29): the first 40 ms timeout had only to fire 60 ms late for the 300 ms back-off
+    // not to fit before the 400 ms deadline, and then there was no second attempt to count.
+    vi.useFakeTimers();
+    // Node's own AbortSignal.timeout() does not run on the fake clock. This one does, and aborts the same way.
+    const asked: number[] = [];
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+      asked.push(ms);
+      const c = new AbortController();
+      setTimeout(() => c.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms);
+      return c.signal;
+    });
     let attempts = 0;
     vi.stubGlobal('fetch', async (_url: string, init: Init) => {
       attempts++;
-      return hang(init);
+      return hang(init); // answers only through the signal it was given: no signal, no end
     });
     const t0 = Date.now();
-    // 40 ms timeout, 300 ms back-off, a second 40 ms attempt, then the next back-off would pass 400 ms.
-    await expect(callGemini({}, { attemptMs: 40, deadlineMs: 400 })).rejects.toBeInstanceOf(LlmUnavailableError);
-    expect(Date.now() - t0).toBeLessThan(800);
-    expect(attempts).toBeGreaterThanOrEqual(2); // a timed-out attempt is retried while time is left
+    let gaveUpAt: number | null = null;
+    const call = callGemini({}, { attemptMs: 40, deadlineMs: 400 }).catch((e: unknown) => {
+      gaveUpAt = Date.now() - t0;
+      return e;
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    // 40 ms timeout, 300 ms back-off, a second 40 ms attempt at 340, and the next back-off (600 ms) would pass 400.
+    expect(gaveUpAt).toBe(380);
+    expect(await call).toBeInstanceOf(LlmUnavailableError);
+    expect(asked).toEqual([40, 40]);
+    expect(attempts).toBe(2); // a timed-out attempt is retried while time is left
   });
 
   it('retries a 503 inside the deadline and returns the answer', async () => {
