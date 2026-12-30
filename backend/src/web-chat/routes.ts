@@ -9,16 +9,16 @@ import { notify } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
 import { runOrchestrator } from '../orchestrator/orchestrator';
 import type { NormalizedMessage } from '../whatsapp/types';
+import { hostOf, openShop, type Shop } from './access';
 import { readChat, visitorId, type WebMessage } from './channel';
 
 /**
  * What the chat box on a shop's website calls (site/widget.js). Everything a visitor sends is untrusted.
  *
- * Two switches must both be on, and anything missing means off:
+ * Two switches must both be on, and anything missing means off (access.ts):
  *   the founders'  platform_settings 'website_chat' = { on: boolean, shops: [merchant id, …] }
  *   the merchant's merchants.settings.websiteChat   = { enabled: boolean, sites: ['shop.pk', …] }
  */
-interface Shop { merchantId: string; name: string; sites: string[] }
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -39,42 +39,6 @@ const Incoming = z.object({
 });
 const After = Incoming.pick({ after: true });
 const KEY_RE = /^[0-9a-f]{64}$/;
-
-/** "https://www.shop.pk/" and "shop.pk" are one website. Empty when it is no address at all. */
-function hostOf(site: string): string {
-  try {
-    return new URL(/^https?:\/\//i.test(site) ? site : `https://${site}`).host.replace(/^www\./, '');
-  } catch {
-    return '';
-  }
-}
-
-// The chat box asks on every page view and every few seconds while it is open, so the answer is kept for
-// a moment. A route that changes either switch calls forgetShops(); a change made in the database takes 30 s.
-const SHOP_TTL_MS = 30_000;
-const shops = new Map<string, { until: number; shop: Shop | null }>();
-export const forgetShops = (): void => shops.clear();
-
-/** The shop, or null when its website chat is off. Throws when the database did not answer: that is not "off". */
-async function openShop(db: SupabaseClient, id: string): Promise<Shop | null> {
-  const kept = shops.get(id);
-  if (kept && kept.until > Date.now()) return kept.shop;
-  const [founders, merchant] = await Promise.all([
-    db.from('platform_settings').select('value').eq('key', 'website_chat').maybeSingle(),
-    z.string().uuid().safeParse(id).success ? db.from('merchants').select('business_name, status, settings').eq('id', id).maybeSingle() : { data: null, error: null },
-  ]);
-  const failed = founders.error ?? merchant.error;
-  if (failed) throw new Error(`website chat lookup failed: ${failed.message}`);
-  const allowed = founders.data?.value as { on?: unknown; shops?: unknown } | undefined;
-  const m = merchant.data as { business_name: string | null; status: string; settings: { botEnabled?: boolean; websiteChat?: { enabled?: unknown; sites?: unknown } } | null } | null;
-  const own = m?.settings?.websiteChat;
-  const on = allowed?.on === true && Array.isArray(allowed.shops) && allowed.shops.includes(id)
-    && !!m && m.status !== 'suspended' && m.settings?.botEnabled !== false && own?.enabled === true;
-  const shop = on ? { merchantId: id, name: m.business_name ?? 'Shop', sites: (Array.isArray(own.sites) ? own.sites : []).map((s) => hostOf(String(s))).filter(Boolean) } : null;
-  if (shops.size > 1000) shops.clear(); // ids come from outside: made-up ones must not fill the memory
-  shops.set(id, { until: Date.now() + SHOP_TTL_MS, shop });
-  return shop;
-}
 
 // shortcut: in memory, so a restart forgets it and it holds for one backend instance only; move it to
 // Postgres together with the other in-process counters (CLAUDE.md, "Inbound message pipeline").

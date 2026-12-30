@@ -2,6 +2,31 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-30 — Website chat, step 2: the on/off buttons and a test page (not deployed)
+
+**Asked:** the founders choose which shops get the on/off button; every other merchant sees it blurred,
+with "Contact Sahulatcart for website bot activation" beside it.
+
+**Now.** Settings → Bot has a "Website bot" row. Locked: a blurred, disabled switch and that line, linked to
+the support page. Open: a working switch, the website address, the line to paste with a Copy button, and
+a link to the test page. In the console, each shop's page has the switch that opens it, and Access has one
+switch for every shop at once (asks first; the list of shops is kept). All four changes are in the audit log.
+
+- **The blur is only paint.** `PUT /admin/website-bot` refuses a shop that is not open (403
+  `website_bot_locked`), and `PATCH /admin/settings` no longer accepts `websiteChat`, which would have
+  been the way round it.
+- **Opening the first shop ever also turns the all-shops switch on**; after that only that switch does.
+  Without the first half a founder opens a shop and nothing happens; without the second, opening another
+  shop would undo an emergency stop.
+- **`site/chat-test.html`** works for every open shop and is empty without a shop's ID in the address. It is
+  not linked from the site or the sitemap and is `noindex`. It never takes a server from the address: a link
+  to our own domain must not be able to point the chat at somebody else's.
+- **Every merchant sees the locked row as soon as this deploys**, so it also announces the feature.
+
+**Checked:** 7 new tests (822 backend in all), the portal's production build, both sides in a browser against
+an in-memory backend, on a phone width and in dark mode. A shop page that crashed there was the made-up
+shop having no plan; `merchants.plan` is not null in the real database.
+
 ## 2026-12-30 — Website chat, step 1: the bot can answer on a shop's own website (off for every shop, not deployed)
 
 **Asked:** the same bot on the merchant's website, connected to Sahulatcart but invisible to merchants

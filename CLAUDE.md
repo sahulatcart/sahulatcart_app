@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **56 files, 815 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **57 files, 822 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -359,8 +359,14 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
 - **Two switches, and anything missing means off:** `platform_settings` key `website_chat`
   (`{ on, shops: [merchant id] }`, the founders') and `merchants.settings.websiteChat`
   (`{ enabled, sites: ['shop.pk'] }`). The chat also needs `botEnabled` and a shop that is not suspended,
-  and answers only a page whose `Origin` is one of `sites` (www or not). The answer is cached for 30 s:
-  a route that changes either switch must call `forgetShops()`.
+  and answers only a page whose `Origin` is one of `sites` (www or not) or our own test page
+  ([site/chat-test.html](site/chat-test.html)`?shop=<id>`, unlinked and noindex). [web-chat/access.ts](backend/src/web-chat/access.ts)
+  holds all of it; the answer is cached for 30 s, so a route that changes either switch must call
+  `forgetShops()`.
+- **The buttons** are in [components/WebsiteBot.tsx](admin/components/WebsiteBot.tsx): the merchant's row in
+  Settings (blurred, with "Contact Sahulatcart for website bot activation", until a founder opens the shop),
+  the founders' switch on a shop's page, and one for all shops in Access. The merchant's is saved only by
+  `PUT /admin/website-bot`, which checks the founders' switch; `PATCH /admin/settings` refuses `websiteChat`.
 - **`send()` in `whatsapp/client.ts` is where the channels part.** A website message is not sent
   anywhere: the chat box reads `messages`. So whatever is more than text must be stored:
   `SendResult.raw` has to reach the row (`record()` does it).

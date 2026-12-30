@@ -384,6 +384,11 @@ input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; m
 .switch input:checked + .track::before { transform: translateX(18px); }
 .switch input:focus-visible + .track { box-shadow: var(--ring); }
 .switch input:disabled + .track { opacity: .5; }
+/* A feature the shop does not have yet: the switch is there, out of focus, beside whom to contact. */
+.switch.locked { filter: blur(2px); pointer-events: none; }
+.switch.locked input + .track { opacity: 1; }
+.locked-note { display: flex; align-items: center; justify-content: flex-end; gap: 14px; font-size: 13px; color: var(--muted); }
+.locked-note svg { vertical-align: -2px; }
 @media (pointer: coarse) { .switch input { inset: -10px; width: auto; height: auto; } } /* 44px touch target around a 24px toggle */
 
 /* Choice cards (e.g. bargaining style) — radio semantics, card looks */
@@ -401,6 +406,7 @@ input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; m
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .setting-row .t { font-weight: 600; font-size: 15px; }
 .setting-row .d { color: var(--muted); font-size: 13px; margin-top: 2px; }
+@media (max-width: 640px) { .setting-row.wrap-sm { flex-wrap: wrap; gap: 10px; } .setting-row.wrap-sm .locked-note { width: 100%; justify-content: space-between; } }
 
 /* ── Steps (onboarding) ────────────────────────────────────── */
 .steps { display: flex; gap: 0; margin-bottom: 24px; list-style: none; padding: 0; overflow-x: auto; }

@@ -21,6 +21,7 @@ import { catalogRoutes } from './routes/catalog';
 import { billingRoutes } from './routes/billing';
 import { analyticsRoutes } from './routes/analytics';
 import { platformShopRoutes } from './routes/platform-shops';
+import { websiteBotRoutes } from './routes/website-bot';
 import { webChatRoutes } from './web-chat/routes';
 
 /**
@@ -72,6 +73,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(catalogRoutes); // P5: soft-delete a product (own auth hook)
   await app.register(billingRoutes); // P7: plan, usage, invoices, plan-change requests (own auth hook)
   await app.register(analyticsRoutes); // the Analytics page's report for a period (own auth hook)
+  await app.register(websiteBotRoutes); // the merchant's switch for it (own auth hook)
   await app.register(webChatRoutes); // the chat box on a shop's own website; off until both switches are on
   await app.register(platformShopRoutes); // U1: the founders' read-only look inside a shop (own platform-admin hook)
 

@@ -8,6 +8,7 @@ import { api, apiError, apiJson } from '../../lib/api';
 import { numBox } from '../../lib/format';
 import { useToast } from '../../components/Toast';
 import { ConfirmDialog } from '../../components/Dialog';
+import { WebsiteBotRow, type WebsiteChat } from '../../components/WebsiteBot';
 
 interface Kb {
   delivery?: string; returns?: string; payment?: string; address?: string; hours?: string;
@@ -16,11 +17,12 @@ interface Kb {
 interface Settings {
   business_name: string;
   negotiation_defaults: { maxDiscountPct?: number; roundsMax?: number; stalemateAction?: 'handoff' | 'hold_and_close'; bulkTiers?: Tier[] };
-  settings: { botEnabled?: boolean; defaultDeliveryCharge?: number; upsellEnabled?: boolean; kb?: Kb; afterFreeQuota?: 'continue' | 'handoff'; llmDailyCap?: number; unpaidExpiryHours?: number };
+  settings: { botEnabled?: boolean; defaultDeliveryCharge?: number; upsellEnabled?: boolean; kb?: Kb; afterFreeQuota?: 'continue' | 'handoff'; llmDailyCap?: number; unpaidExpiryHours?: number; codEnabled?: boolean; websiteChat?: WebsiteChat };
   bot_persona: { name?: string; style?: string; greeting?: string } | null;
   bankAccounts: { id: string; bank_name: string; account_title: string; account_number: string; is_default: boolean }[];
   deliveryZones: Zone[];
   readiness?: { ready: boolean; failing: string[]; steps: Record<string, { ok: boolean; reason?: string }> };
+  websiteBot?: { open: boolean; shopId: string };
 }
 
 // Bargaining personalities → concession-curve presets (fraction of the discount gap
@@ -161,6 +163,12 @@ export default function SettingsPage() {
             <label className="switch"><input type="checkbox" aria-label="Bot active" checked={botOn} disabled={notReady} onChange={(e) => toggleBot(e.target.checked)} /><span className="track" /></label>
           </div>
         </div>
+        {s.websiteBot && (
+          <div className="card-head" style={{ borderBottom: '1px solid var(--border)' }}>
+            <WebsiteBotRow open={s.websiteBot.open} shopId={s.websiteBot.shopId} saved={s.settings.websiteChat} botOn={botOn} codOn={s.settings.codEnabled !== false}
+              onSaved={(websiteChat) => setS((x) => x && { ...x, settings: { ...x.settings, websiteChat } })} />
+          </div>
+        )}
         <div className="card-head" style={{ borderBottom: '1px solid var(--border)', display: 'block' }}>
           <div className="form-row">
             <div className="field grow-sm"><label htmlFor="bot-name">Bot name</label><input id="bot-name" maxLength={40} placeholder="e.g. Sana" value={persona.name} onChange={(e) => setPersona({ ...persona, name: e.target.value })} /></div>

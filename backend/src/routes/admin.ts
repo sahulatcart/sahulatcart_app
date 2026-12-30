@@ -11,6 +11,7 @@ import { startOfTodayKarachi } from '../lib/hours';
 import { cancelOrder, markCodCollected, rejectPayment, verifyPayment, type ActionResult, type Actor } from '../orchestrator/payment-service';
 import { signedScreenshotUrl } from '../whatsapp/media';
 import { sendText } from '../whatsapp/client';
+import { openFor, websiteAccess } from '../web-chat/access';
 import { isWebVisitor } from '../web-chat/channel';
 import { parseCsv } from '../lib/csv';
 import { isTrustedImageUrl, MAX_IMAGE_BYTES, productImageUrl } from '../lib/images';
@@ -474,7 +475,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const zones = await db.from('delivery_zones').select('id, area_name, city, charge, is_serviceable, eta_text').eq('merchant_id', mid);
     // FR-P2.6: the settings page shows why the bot toggle is disabled.
     const readiness = await computeReadiness(db, mid);
-    return reply.send({ ...m.data, bankAccounts: banks?.data ?? [], deliveryZones: zones.data ?? [], readiness });
+    // The website bot's button is locked until the founders open it for this shop; unread counts as locked.
+    const websiteOpen = await websiteAccess(db).then((a) => openFor(a, mid)).catch(() => false);
+    return reply.send({ ...m.data, bankAccounts: banks?.data ?? [], deliveryZones: zones.data ?? [], readiness, websiteBot: { open: websiteOpen, shopId: mid } });
   });
 
   app.patch('/api/v1/admin/settings', async (req, reply) => {

@@ -9,8 +9,9 @@ import { bucketFor } from '../lib/rate-limit';
 import { turnPrompt } from '../llm/prompts';
 import { FakeDb } from '../test-support/fake-db';
 import { h, resetMocks, type Script } from '../test-support/flow-mocks';
+import { forgetShops } from './access';
 import type { WebMessage } from './channel';
-import { forgetShops, LIMITS } from './routes';
+import { LIMITS } from './routes';
 
 const db = new FakeDb();
 vi.mock('../llm', async (orig) => (await import('../test-support/flow-mocks')).llm(await orig<typeof import('../llm')>()));

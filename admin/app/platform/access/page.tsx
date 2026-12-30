@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, ShieldCheck, UserMinus, UserPlus } from 'lucide-react';
 import AppShell, { EmptyState, PageHead, Pill } from '../../../components/AppShell';
 import SignupSettings from '../../../components/SignupSettings';
+import { WebsiteBotAll } from '../../../components/WebsiteBot';
 import Dialog from '../../../components/Dialog';
 import { api, apiError, apiJson } from '../../../lib/api';
 import { useToast } from '../../../components/Toast';
@@ -103,6 +104,7 @@ export default function PlatformAccess() {
         </form>
       </div>
       <SignupSettings />
+      <WebsiteBotAll />
 
       <Dialog open={!!removing} onClose={() => setRemoving(null)} busy={busy} title={`Remove ${removing?.name || removing?.email}?`}
         actions={<button type="button" className="btn danger" onClick={remove} disabled={busy}><UserMinus aria-hidden /> {busy ? 'Removing…' : 'Remove admin'}</button>}>
