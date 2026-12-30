@@ -138,7 +138,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     // P4: the stage history drives the stepper on the order page.
     const history = await db.from('order_status_history').select('from_status, to_status, changed_by, note, created_at').eq('order_id', id).order('created_at', { ascending: true });
     // M4: the buyer's 24-hour window decides whether a confirmation is free (free-form) or a paid template.
-    const conv = order.data.conversation_id ? await db.from('conversations').select('window_expires_at').eq('id', order.data.conversation_id).maybeSingle() : null;
+    const conv = order.data.conversation_id ? await db.from('conversations').select('window_expires_at, channel').eq('id', order.data.conversation_id).maybeSingle() : null;
     return reply.send({
       order: order.data,
       items: items.data ?? [],
@@ -146,6 +146,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       claims: claims.data ?? [],
       history: history.data ?? [],
       windowExpiresAt: conv?.data?.window_expires_at ?? null,
+      website: conv?.data?.channel === 'website', // no window there: the buyer reads it in the chat box
       pendingBuyerNotice: order.data.pending_buyer_notice ?? null,
       noticePricePaisa: loadConfig().META_UTILITY_RATE_PAISA,
     });

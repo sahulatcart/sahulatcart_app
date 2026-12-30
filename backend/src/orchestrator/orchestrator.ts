@@ -10,7 +10,8 @@ import { billingMode } from '../lib/billing';
 import { codOn } from '../lib/validation';
 import { productImageUrl } from '../lib/images';
 import { loadConfig } from '../config';
-import { downloadWhatsAppMedia, uploadScreenshot } from '../whatsapp/media';
+import { downloadWhatsAppMedia } from '../whatsapp/media';
+import { recordPaymentProof } from './payment-service';
 import { signedSlipUrl } from './slip';
 import type { NormalizedMessage } from '../whatsapp/types';
 import { resolveProduct, type CatalogItem } from './resolve';
@@ -87,7 +88,7 @@ function qtySuffix(spec: { quantity?: number; totalRupees?: number }): string {
   return spec.quantity && spec.quantity > 1 && spec.totalRupees ? ` (${spec.quantity} ki total Rs ${spec.totalRupees})` : '';
 }
 
-function fallbackText(spec: ReplySpec): string {
+export function fallbackText(spec: ReplySpec): string {
   switch (spec.kind) {
     case 'greeting': return `${spec.greetingText ?? 'Assalam-o-Alaikum! Kaise madad kar sakta hoon?'}${spec.hoursText ? ` ${spec.hoursText}` : ''}`;
     case 'quote': return `${spec.productName} ki price Rs ${spec.priceRupees} hai${qtySuffix(spec)}.`;
@@ -266,6 +267,7 @@ interface OrderLite {
   payment_method: string | null;
   payment_status: string | null;
   delivery_name: string | null;
+  delivery_phone?: string | null;
   delivery_address: string | null;
   delivery_area: string | null;
   delivery_city: string | null;
@@ -284,7 +286,7 @@ interface NegRow {
 /** One agreed item that is not in a placed order yet. */
 interface CartLine { negId: string; productId: string; name: string; quantity: number; unit: number }
 interface BankRow { id: string; bank_name: string; account_title: string; account_number: string; iban?: string | null }
-interface PayMethods { cod: boolean; bank: BankRow | null; instructions: string | null; kinds: PaymentMethodKind[] }
+interface PayMethods { cod: boolean; bank: BankRow | null; instructions: string | null; /** Website only: orders above this total (paisa) are paid in advance. */ advanceAbove: number | null; kinds: PaymentMethodKind[] }
 
 /** One buyer message being handled: what was loaded for it, and the chat's state as the turn changes it. */
 interface Turn {
@@ -487,7 +489,7 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
   const t: Turn = {
     db, ctx, cc, merchant, catalog, message, text, state, context, unread,
     defaults: coerceDefaults(merchant.negotiation_defaults),
-    pm: { cod: false, bank: null, instructions: null, kinds: [] },
+    pm: { cod: false, bank: null, instructions: null, advanceAbove: null, kinds: [] },
     zones: [], cart: [], pendingOrder: null, lastOrder: null, neg: null, facts: '', situation: '',
   };
   /** Store-only: the webhook saved the message, and the unread count is what shows it in the inbox. */
@@ -673,11 +675,10 @@ async function loadShopAndOrders(t: Turn): Promise<void> {
   ]);
   // The ways this shop takes payment (P2 step 5, enforced): COD only while `settings.codEnabled`
   // is not false, bank transfer only with an active bank account. The default account comes first.
-  const s = (t.merchant.settings ?? {}) as { codEnabled?: boolean; paymentInstructions?: string };
+  const s = (t.merchant.settings ?? {}) as { codEnabled?: boolean; paymentInstructions?: string; websiteAdvanceAbove?: number | null };
   const cod = codOn(s);
-  // On a website only COD: a visitor cannot send the screenshot a bank order waits for.
-  const bankRow = t.cc.website ? null : (bank.data as BankRow | null) ?? null;
-  t.pm = { cod, bank: bankRow, instructions: bankRow || !t.cc.website ? s.paymentInstructions?.trim() || null : null, kinds: [...(cod ? ['cod' as const] : []), ...(bankRow ? ['bank' as const] : [])] };
+  const bankRow = (bank.data as BankRow | null) ?? null;
+  t.pm = { cod, bank: bankRow, instructions: s.paymentInstructions?.trim() || null, advanceAbove: t.cc.website ? s.websiteAdvanceAbove ?? null : null, kinds: [...(cod ? ['cod' as const] : []), ...(bankRow ? ['bank' as const] : [])] };
   t.zones = (zones.data ?? []) as Zone[];
   t.lastOrder = (last.data as OrderLite | null) ?? null;
   t.pendingOrder = (pend.data as OrderLite | null) ?? null;
@@ -741,7 +742,7 @@ function factsText(t: Turn): string {
   const lines: string[] = [];
   const hours = todayHoursText(t.merchant.business_hours);
   if (hours) lines.push(`Hours: ${hours}`);
-  lines.push(`Payment methods: ${t.pm.kinds.map((k) => METHOD_LABEL[k]).join(', ') || 'none set up'}.${t.pm.bank ? ' For a bank transfer the buyer sends the payment screenshot in this chat.' : ''}`);
+  lines.push(`Payment methods: ${t.pm.kinds.map((k) => METHOD_LABEL[k]).join(', ') || 'none set up'}.${t.pm.bank ? ' For a bank transfer the buyer sends the payment screenshot in this chat.' : ''}${t.pm.advanceAbove != null ? ` ${advanceLine(t.pm.advanceAbove)}` : ''}`);
   if (t.pm.instructions) lines.push(`Payment note: ${t.pm.instructions}`);
   const charge = (paisa: number) => (paisa > 0 ? `Rs ${rupees(paisa)}` : 'free');
   const served = t.zones.filter((z) => z.is_serviceable).map((z) => `${z.area_name} ${charge(z.charge)}`);
@@ -963,11 +964,12 @@ async function readBack(t: Turn, orderId: string, method: PaymentMethodKind | nu
   if (!order || order.status !== 'draft' || !items.length) {
     return handoff(t, 'The order being built could not be found, so the bot handed this chat to you. Please take the order by hand.');
   }
-  if (!t.pm.kinds.length) return handoff(t, t.cc.website ? 'Orders on your website are cash on delivery only, and it is turned off in Settings. Please take this order by hand.' : NO_METHOD_NOTE);
+  const kinds = kindsFor(t, order.total);
+  if (!kinds.length) return handoff(t, t.pm.kinds.length ? `This website order (total Rs ${rupees(order.total)}) has to be paid in advance, and there is no bank account in Settings to pay into. Please take it by hand.` : NO_METHOD_NOTE);
   // One method: nothing to choose. A method the shop does not take is never read back.
-  const offered = method && t.pm.kinds.includes(method) ? method : null;
-  const chosen = t.pm.kinds.length === 1 ? t.pm.kinds[0]! : offered;
-  const refused = method && !offered ? `Maazrat, ${METHOD_LABEL[method]} available nahi hai.` : null;
+  const offered = method && kinds.includes(method) ? method : null;
+  const chosen = kinds.length === 1 ? kinds[0]! : offered;
+  const refused = kinds.length < t.pm.kinds.length ? advanceLine(t.pm.advanceAbove!) : method && !offered ? `Maazrat, ${METHOD_LABEL[method]} available nahi hai.` : null;
   const summary = [
     'Aapka order:',
     ...items.map((i) => `• ${i.name_snapshot} x${i.quantity} — Rs ${rupees(i.line_total)}`),
@@ -986,6 +988,30 @@ async function readBack(t: Turn, orderId: string, method: PaymentMethodKind | nu
   await sayButtons(t, join(lead, refused, summary, ask), buttonsFor(pending), chosen ? 'confirming' : 'selecting_payment', context);
 }
 
+/** The ways an order of this total can be paid. On a website the merchant can want the bigger ones paid in advance: nobody there has proven who they are. */
+function kindsFor(t: Turn, total: number): PaymentMethodKind[] {
+  const above = t.pm.advanceAbove;
+  return above != null && total > above ? t.pm.kinds.filter((k) => k !== 'cod') : t.pm.kinds;
+}
+const advanceLine = (above: number): string => `${above > 0 ? `Rs ${rupees(above)} se upar ke order` : 'Website ke order'} ki payment advance bank transfer se hoti hai.`;
+
+/**
+ * Anyone can type any number on a website, and a placed order holds stock. So one number can have only
+ * this many website orders on their way at a time; the next one is the merchant's to decide.
+ */
+const MAX_OPEN_WEBSITE_ORDERS = 3;
+async function tooManyOpen(t: Turn, o: OrderLite): Promise<boolean> {
+  if (!t.cc.website || !o.delivery_phone) return false;
+  const open = await t.db.from('orders').select('conversation_id').eq('merchant_id', t.ctx.merchantId).eq('delivery_phone', o.delivery_phone).in('status', [...OPEN_PLACED, 'dispatched']).limit(50);
+  if (open.error) throw new Error(`open orders of a number not read: ${open.error.message}`); // never guess: the visitor sends again
+  const chats = open.data.map((r) => r.conversation_id as string);
+  if (chats.length < MAX_OPEN_WEBSITE_ORDERS) return false;
+  const web = await t.db.from('conversations').select('id').in('id', [...new Set(chats)]).eq('channel', 'website');
+  if (web.error) throw new Error(`open orders of a number not read: ${web.error.message}`);
+  const ids = new Set(web.data.map((c) => c.id as string));
+  return chats.filter((id) => ids.has(id)).length >= MAX_OPEN_WEBSITE_ORDERS;
+}
+
 /** Ask before cancelling. Nothing is cancelled here. */
 async function askCancel(t: Turn, orderId: string | null, orderNumber: string | null, lead?: string): Promise<void> {
   const pending: Pending = { kind: 'cancel', orderId, at: now() };
@@ -995,7 +1021,7 @@ async function askCancel(t: Turn, orderId: string | null, orderNumber: string | 
 
 /** Ask before moving a bank order to Cash on Delivery. Nothing is changed here. */
 async function askSwitch(t: Turn, o: OrderLite, lead?: string): Promise<void> {
-  if (!t.pm.cod) return say(t, join(lead, 'Maazrat, Cash on Delivery available nahi hai. Bank transfer kar ke screenshot bhej dein.'));
+  if (!kindsFor(t, o.total).includes('cod')) return say(t, join(lead, 'Maazrat, Cash on Delivery available nahi hai. Bank transfer kar ke screenshot bhej dein.'));
   if (o.payment_status === 'claimed') return say(t, join(lead, 'Aapka payment screenshot mil chuka hai, verify kar ke confirm karte hain.'));
   const pending: Pending = { kind: 'switch_cod', orderId: o.id, at: now() };
   await sayButtons(t, join(lead, `Order ${o.order_number} ko Cash on Delivery par kar doon? Total Rs ${rupees(o.total)} delivery par dena hoga. "haan" ya "nahi" likh dein.`), buttonsFor(pending), t.state, { ...t.context, confirm: pending });
@@ -1044,10 +1070,14 @@ async function confirmPending(t: Turn, p: Pending, picked?: PaymentMethodKind): 
   if (p.kind === 'switch_cod') return doSwitch(t, p);
   const method = picked ?? p.method;
   if (!method) return restate(t); // a yes to "which method?" names none: ask again
-  if (!t.pm.kinds.includes(method)) return readBack(t, p.orderId, method); // switched off since: say so, read back the other
+  if (!kindsFor(t, p.total).includes(method)) return readBack(t, p.orderId, method); // switched off since: say so, read back the other
   // What is placed must be what was read back: the same draft, at the same total.
   const o = t.pendingOrder;
   if (!o || o.id !== p.orderId || o.status !== 'draft' || o.total !== p.total) return readBack(t, p.orderId, method);
+  if (await tooManyOpen(t, o)) {
+    return handoff(t, `The mobile number ${o.delivery_phone} already has ${MAX_OPEN_WEBSITE_ORDERS} website orders that are not delivered yet, so the bot did not place another one (total Rs ${rupees(o.total)}). Call them, and take the order by hand if it is real.`,
+      `Is number par pehle se ${MAX_OPEN_WEBSITE_ORDERS} order chal rahe hain, is liye ye order malik khud confirm karenge. Woh jaldi aap se rabta karenge.`);
+  }
 
   const after = without(t.context, ['confirm', 'payPref']);
   if (method === 'cod') {
@@ -1118,7 +1148,8 @@ async function doCancel(t: Turn, p: Extract<Pending, { kind: 'cancel' }>): Promi
 }
 
 async function doSwitch(t: Turn, p: Extract<Pending, { kind: 'switch_cod' }>): Promise<void> {
-  if (!t.pm.cod) return say(t, 'Maazrat, Cash on Delivery available nahi hai. Bank transfer kar ke screenshot bhej dein.', t.state, without(t.context, ['confirm']));
+  const total = [t.pendingOrder, t.lastOrder].find((o) => o?.id === p.orderId)?.total ?? 0;
+  if (!kindsFor(t, total).includes('cod')) return say(t, 'Maazrat, Cash on Delivery available nahi hai. Bank transfer kar ke screenshot bhej dein.', t.state, without(t.context, ['confirm']));
   const res = await switchBankOrderToCod(t.db, { merchantId: t.ctx.merchantId }, p.orderId, t.cc.businessName);
   if (!res) { // paid, cancelled or expired meanwhile
     t.context = without(t.context, ['confirm']);
@@ -1283,16 +1314,10 @@ async function paymentProof(t: Turn, o: OrderLite): Promise<void> {
   if (media && !/^image\/|^application\/pdf$/.test(media.mimeType)) {
     return say(t, 'Maazrat, ye file khul nahi saki. Payment ka screenshot ya PDF receipt bhej dein.');
   }
-  // Download the file from Meta → store privately in Supabase Storage → record the claim.
-  const ref = media ? await uploadScreenshot(db, ctx.merchantId, o.id, media.buffer, media.mimeType) : null;
-  if (!ref) {
+  if (!media || !(await recordPaymentProof(db, ctx.merchantId, o.id, media, pay.data))) {
     logger.warn({ orderId: o.id }, 'payment screenshot could not be saved');
     return say(t, 'Maazrat, screenshot save nahi ho saka. Baraye meharbani ek dafa dobara bhej dein 🙏');
   }
-  await db.from('payment_claims').insert({ payment_id: pay.data.id, order_id: o.id, merchant_id: ctx.merchantId, screenshot_url: ref, amount: pay.data.amount ?? 0, status: 'claimed' });
-  await db.from('payments').update({ status: 'claimed', claimed_at: now(), screenshot_url: ref }).eq('id', pay.data.id);
-  await db.from('orders').update({ payment_status: 'claimed' }).eq('id', o.id);
-  await notify(db, ctx.merchantId, { type: 'payment_claim', title: 'Payment claim', body: 'Customer sent a payment screenshot — verify it.', data: { orderId: o.id, paymentId: pay.data.id } });
   o.payment_status = 'claimed';
   await say(t, fallbackText({ kind: 'payment_received' }));
 }

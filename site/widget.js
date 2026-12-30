@@ -59,6 +59,7 @@
   const CHAT = '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>';
   const CLOSE = '<path d="M18 6 6 18M6 6l12 12"/>';
   const SEND = '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>';
+  const PHOTO = '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>';
   const FILE = '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h6M8 13h8M8 17h5"/>';
 
   const CSS = `
@@ -101,6 +102,9 @@
     textarea:focus{outline:2px solid var(--c);outline-offset:0;border-color:transparent}
     form button{flex:none;width:44px;height:44px;border-radius:50%;background:var(--c);color:#fff}
     form button .icon svg{width:20px;height:20px}
+    .proof{padding:10px 14px 0;border-top:1px solid #dfe3e8}.proof:not([hidden])+form{border-top:0}
+    .proof label{display:flex;align-items:center;justify-content:center;gap:10px;min-height:44px;padding:8px 14px;border-radius:22px;background:#e6f4f1;color:#0a0d13;font-weight:600;cursor:pointer}
+    .proof label:hover{background:#d6ece7}.proof input:focus-visible+label{outline:3px solid #0a0d13;outline-offset:2px}
     footer{padding:2px 14px max(8px,env(safe-area-inset-bottom));text-align:center}
     footer a{font-size:12px;color:#5b6273;text-decoration:none}footer a:hover{text-decoration:underline}
     .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -122,10 +126,13 @@
     const typing = el('div', { class: 'm typing', role: 'status', hidden: true }, el('span', { class: 'sr' }, 'Jawab aa raha hai'), el('i'), el('i'), el('i'));
     const input = el('textarea', { rows: '1', maxlength: '1000', placeholder: 'Apna message likhein', 'aria-label': 'Apna message likhein', enterkeyhint: 'send' });
     const form = el('form', {}, input, el('button', { type: 'submit', 'aria-label': 'Bhejein' }, icon(SEND)));
+    // Shown only while an order of this visitor waits for its payment screenshot: the server says when.
+    const photo = el('input', { type: 'file', accept: 'image/*', id: 'photo', class: 'sr' });
+    const proof = el('div', { class: 'proof', hidden: true }, photo, el('label', { for: 'photo' }, icon(PHOTO), 'Payment ka screenshot bhejein'));
     const panel = el('section', { class: 'panel', role: 'dialog', 'aria-label': `${name} chat`, hidden: true },
       el('header', {}, el('div', {}, el('b', {}, name), el('small', {}, 'Automatic assistant')),
         el('button', { type: 'button', 'aria-label': 'Chat band karein', onclick: () => toggle(false) }, icon(CLOSE))),
-      log, form,
+      log, proof, form,
       el('footer', {}, el('a', { href: 'https://www.sahulatcart.com', target: '_blank', rel: 'noopener' }, 'Powered by Sahulatcart')));
     const root = el('div', { class: `root${tag.dataset.side === 'left' ? ' left' : ''}` }, panel, launch);
     const host = document.createElement('sahulatcart-chat');
@@ -157,26 +164,31 @@
 
     function take(r) {
       live = r.live;
+      if (r.proof !== undefined) proof.hidden = !r.proof;
       readAt = Date.now();
       if (r.messages.length) activeAt = readAt;
       r.messages.forEach(draw);
     }
 
     let line = Promise.resolve(); // messages go out one after another, in the order they were written
+    const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`); // no randomUUID on a page without https
     function send(text, buttonId) {
-      const id = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`; // no randomUUID on a page without https
+      log.querySelector('.quick')?.remove();
+      deliver('/messages', { text, buttonId }, el('div', { class: 'm me' }, text));
+    }
+    function deliver(path, body, mine) {
+      const id = newId();
       secret();
       activeAt = Date.now();
       shown.add(id);
-      log.querySelector('.quick')?.remove();
-      bubble(el('div', { class: 'm me' }, text));
+      bubble(mine);
       const attempt = () => {
         waiting += 1;
         typing.hidden = false;
         toBottom();
         line = line.then(async () => {
           try {
-            take(await call('/messages', { method: 'POST', body: JSON.stringify({ id, after: last || undefined, text, buttonId }) }));
+            take(await call(path, { method: 'POST', body: JSON.stringify({ id, after: last || undefined, ...body }) }));
           } catch {
             const again = bubble(el('button', { class: 'failed', type: 'button', onclick: () => { again.remove(); attempt(); } }, 'Message nahi gaya. Dobara bhejein'));
           }
@@ -187,6 +199,32 @@
       };
       attempt();
     }
+
+    /** Any picture as a JPEG of at most 1600 pixels: quick to send on a phone, and without the place and time a photo carries. */
+    async function jpeg(file) {
+      const img = await createImageBitmap(file);
+      const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * k));
+      canvas.height = Math.max(1, Math.round(img.height * k));
+      const g = canvas.getContext('2d');
+      g.fillStyle = '#fff'; // a see-through PNG would turn black
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      g.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.85);
+    }
+    photo.addEventListener('change', async () => {
+      const [file] = photo.files;
+      photo.value = '';
+      if (!file) return;
+      try {
+        const url = await jpeg(file);
+        proof.hidden = true; // back if it does not arrive, or the owner refuses it
+        deliver('/proof', { image: url.slice(url.indexOf(',') + 1) }, el('div', { class: 'm me pic' }, el('img', { src: url, alt: 'Payment ka screenshot', onload: toBottom })));
+      } catch {
+        draw({ from: 'shop', text: 'Ye tasveer khul nahi saki. Payment ka screenshot dobara chunein.' });
+      }
+    });
 
     /** Also how the shop owner's own replies arrive. */
     async function refresh() {

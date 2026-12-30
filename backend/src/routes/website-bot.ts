@@ -120,15 +120,19 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
 
 /** Everything the merchant's row in Settings shows. */
 async function state(db: SupabaseClient, merchantId: string) {
-  const [access, sub, sites, messages, m] = await Promise.all([websiteAccess(db), getSubscription(db, merchantId), sitesOf(db, merchantId), websiteMessages(db, merchantId), db.from('merchants').select('business_name, plan, settings').eq('id', merchantId).single()]);
+  const [access, sub, sites, messages, bank, m] = await Promise.all([websiteAccess(db), getSubscription(db, merchantId), sitesOf(db, merchantId), websiteMessages(db, merchantId), db.from('bank_accounts').select('id').eq('merchant_id', merchantId).eq('is_active', true).limit(1).maybeSingle(), db.from('merchants').select('business_name, plan, settings').eq('id', merchantId).single()]);
   if (m.error) throw new Error(`shop not read: ${m.error.message}`);
+  const settings = (m.data.settings ?? {}) as { websiteChat?: { enabled?: unknown }; websiteAdvanceAbove?: number | null };
   return {
     shopId: merchantId,
     name: m.data.business_name as string,
     open: openFor(access, merchantId),
     plan: (sub?.plan ?? m.data.plan) as string,
     unpaid: isUnpaid(sub),
-    enabled: (m.data.settings as { websiteChat?: { enabled?: unknown } } | null)?.websiteChat?.enabled === true,
+    enabled: settings.websiteChat?.enabled === true,
+    /** Website orders above this total (paisa) are paid in advance; null: the customer chooses. Saved with the other settings. */
+    advanceAbove: settings.websiteAdvanceAbove ?? null,
+    hasBank: !!bank.data,
     sites,
     messages,
     maxSites: WEBSITES_PER_SHOP,

@@ -3,8 +3,9 @@ import type { BotState } from '@app/shared';
 import { loadConfig } from '../config';
 import { logger } from '../lib/logger';
 import { notify } from '../lib/notify';
-import { sendDocument, sendTemplate, sendText } from '../whatsapp/client';
+import { sendDocument, sendTemplate, sendText, type SendResult } from '../whatsapp/client';
 import { isWebVisitor } from '../web-chat/channel';
+import { uploadScreenshot } from '../whatsapp/media';
 import { approvedTemplate, type TemplateKind } from '../whatsapp/templates';
 import { signedSlipUrl } from './slip';
 import { orderSlipText } from './order-service';
@@ -24,6 +25,20 @@ export interface OrderRow {
   order_number: string | null;
   slip_url: string | null;
   delivery_name?: string | null;
+}
+
+/**
+ * File a buyer's payment screenshot against their order, from either channel: stored privately, then a claim
+ * the merchant decides on. It proves nothing by itself, so nothing here marks the order paid.
+ */
+export async function recordPaymentProof(db: SupabaseClient, merchantId: string, orderId: string, media: { buffer: Buffer; mimeType: string }, pay: { id: string; amount: number | null }): Promise<boolean> {
+  const ref = await uploadScreenshot(db, merchantId, orderId, media.buffer, media.mimeType);
+  if (!ref) return false;
+  await db.from('payment_claims').insert({ payment_id: pay.id, order_id: orderId, merchant_id: merchantId, screenshot_url: ref, amount: pay.amount ?? 0, status: 'claimed' });
+  await db.from('payments').update({ status: 'claimed', claimed_at: new Date().toISOString(), screenshot_url: ref }).eq('id', pay.id);
+  await db.from('orders').update({ payment_status: 'claimed' }).eq('id', orderId);
+  await notify(db, merchantId, { type: 'payment_claim', title: 'Payment claim', body: 'Customer sent a payment screenshot — verify it.', data: { orderId, paymentId: pay.id } });
+  return true;
 }
 
 interface Transition {
@@ -70,7 +85,7 @@ async function buyerChannel(db: SupabaseClient, order: OrderRow): Promise<{ waId
   };
 }
 
-async function recordOutbound(db: SupabaseClient, order: OrderRow, type: 'text' | 'document' | 'template', body: string, waMessageId: string, templateName?: string): Promise<void> {
+async function recordOutbound(db: SupabaseClient, order: OrderRow, type: 'text' | 'document' | 'template', body: string, sent: SendResult, templateName?: string): Promise<void> {
   if (!order.conversation_id) return;
   await db.from('messages').insert({
     conversation_id: order.conversation_id,
@@ -79,7 +94,8 @@ async function recordOutbound(db: SupabaseClient, order: OrderRow, type: 'text' 
     sender: 'system',
     type,
     body,
-    wa_message_id: waMessageId,
+    wa_message_id: sent.waMessageId,
+    ...(sent.raw ? { raw: sent.raw } : {}), // a website chat reads the receipt from here (web-chat/channel.ts)
     status: 'sent',
     ...(templateName ? { template_name: templateName } : {}),
   });
@@ -96,7 +112,7 @@ async function recordOutbound(db: SupabaseClient, order: OrderRow, type: 'text' 
 export async function notifyBuyer(db: SupabaseClient, order: OrderRow, text: string, slipKey?: string | null, notice: TemplateKind = 'payment_update', fallback: 'notice' | 'none' = 'notice'): Promise<void> {
   const { waId, phoneNumberId, windowOpen } = await buyerChannel(db, order);
 
-  let sent: { waMessageId: string | null } = { waMessageId: null };
+  let sent: SendResult = { waMessageId: null };
   let type: 'text' | 'document' = 'text';
   if (waId && phoneNumberId && windowOpen) {
     const url = slipKey ? await signedSlipUrl(db, slipKey) : null;
@@ -108,7 +124,7 @@ export async function notifyBuyer(db: SupabaseClient, order: OrderRow, text: str
     }
   }
   if (sent.waMessageId) {
-    await recordOutbound(db, order, type, text, sent.waMessageId);
+    await recordOutbound(db, order, type, text, sent);
     return;
   }
   // 'none': the message was only worth sending for free (an expired unpaid order, P4) — no paid
@@ -167,7 +183,7 @@ export async function notifyBuyerNow(db: SupabaseClient, a: Actor, orderId: stri
   const params = await noticeParams(db, order, kind);
   const sent = await sendTemplate(phoneNumberId, waId, tpl.name, params, tpl.language);
   if (!sent.waMessageId) return { ok: false, status: 502, code: 'SEND_FAILED', message: `WhatsApp did not accept the message (${String(sent.errorCode ?? 'unknown')})` };
-  await recordOutbound(db, order, 'template', params.join(' | '), sent.waMessageId, tpl.name);
+  await recordOutbound(db, order, 'template', params.join(' | '), sent, tpl.name);
   await db.from('orders').update({ pending_buyer_notice: null }).eq('id', order.id);
   return { ok: true, waMessageId: sent.waMessageId, template: tpl.name };
 }

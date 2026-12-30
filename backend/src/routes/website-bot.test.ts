@@ -41,7 +41,7 @@ const settings = (id: string) => db.rows('merchants').find((m) => m.id === id)!.
 
 describe('the merchant’s button', () => {
   it('is locked until the founders open the shop, and the server refuses it too', async () => {
-    expect(await mine()).toEqual({ open: false, shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, sites: [], messages: { used: 0, limit: 3000, extra: 0 }, maxSites: 3 });
+    expect(await mine()).toEqual({ open: false, shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, advanceAbove: null, hasBank: false, sites: [], messages: { used: 0, limit: 3000, extra: 0 }, maxSites: 3 });
     const r = await turnOn('owner');
     expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'Upgrade to Pro to use the bot on your website' }]);
     // Being on Pro does not open it either: only the founders do.
@@ -162,6 +162,15 @@ describe('what each website sells, and its name', () => {
   });
 });
 
+it('the advance rule is an amount, saved with the other settings', async () => {
+  const rule = (v: unknown) => call('owner', 'PATCH', '/admin/settings', { settings: { websiteAdvanceAbove: v } });
+  expect((await rule(500000)).statusCode).toBe(200);
+  expect((await mine()).advanceAbove).toBe(500000);
+  for (const bad of [-1, 1.5, '5000']) expect((await rule(bad)).statusCode).toBe(400);
+  expect((await rule(null)).statusCode).toBe(200);
+  expect((await mine()).advanceAbove).toBeNull();
+});
+
 describe('buying extra messages', () => {
   const post = (who: string, url: string, payload: object = {}) => app.inject({ method: 'POST', url: `/api/v1${url}`, headers: { authorization: `Bearer jwt.${who}.sig` }, payload });
   const buy = (who = 'owner') => post(who, '/admin/website-bot/messages');
@@ -172,14 +181,14 @@ describe('buying extra messages', () => {
     expect((await buy()).statusCode).toBe(200);
     expect((await buy()).statusCode).toBe(200); // a second click does not make a second invoice
     expect(invoices()).toHaveLength(1);
-    expect(invoices()[0]).toMatchObject({ website_messages: 1000, amount_paisa: 100000, status: 'due' });
+    expect(invoices()[0]).toMatchObject({ website_messages: 1000, amount_paisa: 40000, status: 'due' });
     expect((await mine()).messages.extra).toBe(0);
 
     expect((await post('founder', `/platform/invoices/${invoices()[0]!.id}/paid`)).statusCode).toBe(200);
     expect((await post('founder', `/platform/invoices/${invoices()[0]!.id}/paid`)).statusCode).toBe(409);
     expect((await mine()).messages.extra).toBe(1000);
     expect(db.rows('subscriptions')[0]).toMatchObject({ plan: 'pro', status: 'active', current_period_end: '2027-01-20T00:00:00Z' });
-    expect((await call('owner', 'GET', '/admin/billing')).json().website).toEqual({ used: 0, limit: 3000, extra: 1000, pack: { messages: 1000, pricePaisa: 100000 } });
+    expect((await call('owner', 'GET', '/admin/billing')).json().website).toEqual({ used: 0, limit: 3000, extra: 1000, pack: { messages: 1000, pricePaisa: 40000 } });
   });
 
   it('left unpaid, it never stops the shop', async () => {

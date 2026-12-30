@@ -81,8 +81,6 @@ beforeEach(() => {
   }
   db.add('platform_settings', { key: 'website_chat', value: { on: true, shops: [ALI, OTHER] } });
   db.add('merchant_users', { id: 'member-1', merchant_id: ALI, auth_user_id: 'u-owner', role: 'owner', is_active: true, email: 'owner@ali.pk' });
-  // A bank account and an uploaded photo: neither may show up as it does on WhatsApp.
-  db.add('bank_accounts', { merchant_id: ALI, bank_name: 'Meezan Bank', account_title: 'Ali', account_number: '0101-555', is_default: true, is_active: true });
   db.add('products', { id: 'polo', merchant_id: ALI, name: 'Polo Shirt', price: 250000, cost: null, negotiable: true, max_discount_pct: null, min_price: null, stock: 5, track_stock: true, is_active: true, description: null, attributes: {}, images: ['ali/polo/a.jpg'] });
   db.storage = { from: (bucket: string) => ({
     upload: async () => ({ error: null }),
@@ -123,7 +121,7 @@ describe('who may use it', () => {
 });
 
 describe('an order from the website', () => {
-  it('asks for a real mobile number before anything can be confirmed, and takes cash on delivery only', async () => {
+  it('asks for a real mobile number before anything can be confirmed', async () => {
     const quote = await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' });
     expect(quote.text).toContain('2500');
     expect(quote.image).toBe('https://appadmin-production-0a30.up.railway.app/sb/storage/v1/object/public/product-images/ali/polo/a.jpg');
@@ -156,11 +154,11 @@ describe('an order from the website', () => {
     expect(await websiteMessages(db.client, ALI)).toEqual({ used: 3, limit: 3000, extra: 0 });
   });
 
-  it('hands the chat to the owner when the shop does not take cash on delivery', async () => {
+  it('hands the chat to the owner when the shop has no way to be paid', async () => {
     shopRow(ALI).settings.codEnabled = false;
     await readBack();
     expect(db.rows('conversations')[0]!.status).toBe('human_takeover');
-    expect(db.rows('notifications').at(-1)!.body).toContain('cash on delivery only');
+    expect(db.rows('notifications').at(-1)!.body).toContain('No payment method');
   });
 
   it('"stop" does not silence the bot for good', async () => {
@@ -187,6 +185,144 @@ describe('an order from the website', () => {
     expect((await owner('POST', `/orders/${id}/dispatched`, { courier: 'TCS' })).statusCode).toBe(200);
     expect(((await read()).json() as { messages: WebMessage[] }).messages.at(-1)!.text).toContain('SC-1001');
     expect(db.rows('orders')[0]!.pending_buyer_notice ?? null).toBeNull();
+  });
+});
+
+describe('paying in advance', () => {
+  const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7)]).toString('base64');
+  const picture = (image = JPEG, o: { key?: string; origin?: string; id?: string } = {}) => {
+    tick();
+    return app.inject({ method: 'POST', url: `/api/v1/web-chat/${ALI}/proof`, headers: { origin: o.origin ?? SITE, 'x-visitor': o.key ?? key }, payload: { id: o.id ?? `picture-${++seq}`, image } });
+  };
+  const order = () => db.rows('orders')[0]!;
+  const owner = (url: string) => { tick(); return app.inject({ method: 'POST', url: `/api/v1/admin${url}`, headers: OWNER, payload: {} }); };
+  const above = (paisa: number | null) => { shopRow(ALI).settings.websiteAdvanceAbove = paisa; };
+  const uploads: { file: string; type: string }[] = [];
+  beforeEach(() => {
+    uploads.length = 0;
+    const { from } = db.storage as unknown as { from: (b: string) => object };
+    db.storage = { from: (b: string) => ({ ...from(b), upload: async (file: string, _d: Buffer, o: { contentType: string }) => { uploads.push({ file: `${b}/${file}`, type: o.contentType }); return { error: null }; } }) } as unknown as typeof db.storage;
+    db.add('bank_accounts', { merchant_id: ALI, bank_name: 'Meezan Bank', account_title: 'Ali', account_number: '0101-555', is_default: true, is_active: true });
+  });
+  /** As far as "send the screenshot". */
+  async function toBank(): Promise<WebMessage> {
+    const back = await readBack();
+    expect(back.buttons!.map((b) => b.title)).toEqual(['Cash on Delivery', 'Bank Transfer']);
+    return say('Bank Transfer', {}, { buttonId: back.buttons![1]!.id });
+  }
+
+  it('the customer chooses it, sends the screenshot, and only the owner’s check makes it paid', async () => {
+    const details = await toBank();
+    expect(details.text).toMatch(/Meezan Bank[^]*0101-555[^]*screenshot/);
+    expect(order()).toMatchObject({ status: 'awaiting_payment', payment_method: 'bank_transfer' });
+    expect((await read()).json().proof).toBe(true);
+
+    h.reads = 0;
+    const r = await picture();
+    expect(r.statusCode).toBe(200);
+    expect(r.json().messages.slice(-2).map((m: WebMessage) => [m.from, m.text])).toEqual([['visitor', 'Payment screenshot'], ['shop', 'Screenshot mil gaya, verify kar ke abhi confirm karte hain.']]);
+    expect(r.json().proof).toBe(false); // arrived: nothing more to send
+    expect(h.reads).toBe(0);
+    expect(uploads.filter((u) => u.type === 'image/jpeg')).toHaveLength(1);
+    expect(uploads.at(-1)!.file).toMatch(new RegExp(`^payment-screenshots/${ALI}/`));
+    expect(order()).toMatchObject({ status: 'awaiting_payment', payment_status: 'claimed' });
+    expect(db.rows('notifications').at(-1)!.type).toBe('payment_claim');
+
+    expect((await owner(`/orders/${order().id}/payment/verify`)).statusCode).toBe(200);
+    expect(order().status).toBe('paid');
+    const told = ((await read()).json().messages as WebMessage[]).at(-1)!;
+    expect(told.text).toContain('SC-1001');
+    expect(told.file).toMatchObject({ name: 'Order-SC-1001.pdf', url: expect.stringContaining('/sb/storage/v1/object/sign/order-slips/') }); // the receipt, as on WhatsApp
+  });
+
+  it('takes a picture only while an order waits for one, once each, and nothing that is not a picture', async () => {
+    expect((await picture()).json().messages[0].text).toContain('koi order payment ke intezar mein nahi');
+    await say('salam', { kind: 'greeting', reply: '' });
+    expect((await picture()).json().messages[0].text).toContain('koi order payment ke intezar mein nahi');
+    after = undefined;
+    await toBank();
+    for (const bad of [Buffer.from('<html><script>alert(1)</script>'.padEnd(200)).toString('base64'), Buffer.from('%PDF-1.4'.padEnd(200)).toString('base64'), 'x']) expect((await picture(bad)).statusCode).toBe(400);
+    expect((await picture(JPEG, { origin: 'https://copycat.pk' })).statusCode).toBe(403);
+    expect((await picture(JPEG, { key: 'b'.repeat(64) })).json().messages[0].text).toContain('koi order'); // another visitor
+    expect(db.rows('payment_claims')).toHaveLength(0);
+    await picture(JPEG, { id: 'same-picture' });
+    await picture(JPEG, { id: 'same-picture' });
+    expect(db.rows('payment_claims')).toHaveLength(1);
+  });
+
+  it('asks again when the owner refuses the screenshot', async () => {
+    await toBank();
+    await picture();
+    expect((await owner(`/orders/${order().id}/payment/reject`)).statusCode).toBe(200);
+    expect(order().status).toBe('awaiting_payment');
+    expect((await read()).json().proof).toBe(true);
+  });
+
+  it('can be sent while the owner has the chat', async () => {
+    await toBank();
+    db.rows('conversations')[0]!.status = 'human_takeover';
+    await picture();
+    expect(order().payment_status).toBe('claimed');
+    expect(db.rows('conversations')[0]!.status).toBe('human_takeover');
+  });
+
+  it('above the owner’s amount it is the only way, and at the amount it is not', async () => {
+    above(270000); // the order below is exactly this, with delivery
+    expect((await readBack()).buttons!.map((b) => b.title)).toEqual(['Cash on Delivery', 'Bank Transfer']);
+    above(269900);
+    const back = await say('COD kar dein', { kind: 'shopping', payment: 'cod' });
+    expect(back.text).toMatch(/Rs 2699 se upar ke order ki payment advance[^]*Payment: Bank Transfer/);
+    expect(back.buttons!.map((b) => b.title)).toEqual(['Confirm', 'Change karo']);
+    expect((await say('haan', {})).text).toContain('0101-555');
+    expect(order().status).toBe('awaiting_payment');
+    // Nor afterwards: "COD kar dein" on the placed order is refused.
+    expect((await say('COD kar dein', { kind: 'order', payment: 'cod' })).text).toContain('Cash on Delivery available nahi');
+    expect(order().payment_method).toBe('bank_transfer');
+  });
+
+  it('an old Cash on Delivery button does not get round the amount', async () => {
+    const back = await readBack();
+    above(100000);
+    expect((await say('Cash on Delivery', {}, { buttonId: back.buttons![0]!.id })).text).toContain('advance');
+    expect(order().status).toBe('draft');
+  });
+
+  it('with no bank account left, an order that must be paid in advance goes to the owner', async () => {
+    above(100000);
+    db.rows('bank_accounts').length = 0;
+    await readBack();
+    expect(db.rows('conversations')[0]!.status).toBe('human_takeover');
+    expect(db.rows('notifications').at(-1)!.body).toContain('paid in advance');
+  });
+});
+
+describe('one number, three open orders', () => {
+  const PHONE = '923017654321';
+  const open = (n: number, o: { status?: string; channel?: string; phone?: string } = {}) => {
+    for (let i = 0; i < n; i++) {
+      const chat = db.add('conversations', { merchant_id: ALI, customer_id: 'someone', channel: o.channel ?? 'website', status: 'bot_active' });
+      db.add('orders', { merchant_id: ALI, customer_id: 'someone', conversation_id: chat.id, status: o.status ?? 'confirmed', delivery_phone: o.phone ?? PHONE, total: 1 });
+    }
+  };
+  const place = async () => { const back = await readBack(); return say('Confirm', {}, { buttonId: back.buttons![0]!.id }); };
+
+  it('the fourth is not placed: the owner decides, and no stock is held', async () => {
+    open(3);
+    expect((await place()).text).toContain('malik khud confirm karenge');
+    expect(db.rows('orders').at(-1)!.status).toBe('draft');
+    expect(db.rows('products')[0]!.stock).toBe(5);
+    expect(db.rows('conversations').at(-1)!.status).toBe('human_takeover');
+    expect(db.rows('notifications').at(-1)!.body).toContain(PHONE);
+  });
+
+  it('delivered and cancelled ones, another number, and WhatsApp orders do not count', async () => {
+    open(2);
+    open(3, { status: 'delivered' });
+    open(3, { status: 'cancelled' });
+    open(3, { phone: '923009999999' });
+    open(3, { channel: 'whatsapp' });
+    await place();
+    expect(db.rows('orders').at(-1)!.status).toBe('confirmed');
   });
 });
 

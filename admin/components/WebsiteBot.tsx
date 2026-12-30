@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Copy, ExternalLink, Globe, Lock, OctagonPause, Plus, Send, Trash2 } from 'lucide-react';
 import { api, apiError, apiJson, rs } from '../lib/api';
@@ -113,7 +113,7 @@ function PasteGuide({ line, site }: { line: string; site: string }) {
 interface Site { host: string; seenAt: string | null }
 interface Messages { used: number; limit: number; extra: number }
 const count = (x: number) => x.toLocaleString('en-PK');
-interface Mine { messages: Messages; shopId: string; name: string; open: boolean; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null })[]; maxSites: number }
+interface Mine { messages: Messages; advanceAbove: number | null; hasBank: boolean; shopId: string; name: string; open: boolean; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null })[]; maxSites: number }
 
 /** "Working" once a page there has loaded the chat box. A week of silence may mean the line is gone, so the date is shown instead. */
 function Seen({ at }: { at: string | null }) {
@@ -131,6 +131,42 @@ function SiteName({ host, saved, shopName, onSave }: { host: string; saved: stri
       <input id={`name-${host}`} maxLength={80} placeholder={shopName} value={name} onChange={(e) => setName(e.target.value)} />
       {name.trim() !== saved && <button className="btn ghost sm" disabled={busy}>Save</button>}
     </form>
+  );
+}
+
+/** How website orders are paid, and the one rule that is only for them: bigger orders in advance. An empty box means no rule. */
+function WebsitePayment({ saved, hasBank, codOn, onSaved }: { saved: number | null; hasBank: boolean; codOn: boolean; onSaved: (paisa: number | null) => void }) {
+  const toast = useToast();
+  const text = saved === null ? '' : String(saved / 100);
+  const [above, setAbove] = useState(text);
+  const [busy, setBusy] = useState(false);
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    const paisa = above.trim() === '' ? null : Math.round(Number(above) * 100);
+    setBusy(true);
+    const r = await api('/api/v1/admin/settings', { method: 'PATCH', body: JSON.stringify({ settings: { websiteAdvanceAbove: paisa } }) }).catch(() => null);
+    setBusy(false);
+    if (!r?.ok) return toast(r ? await apiError(r) : 'No connection. Try again.', 'error');
+    onSaved(paisa);
+    toast(paisa === null ? 'Customers choose how to pay' : `Website orders above ${rs(paisa)} are paid in advance`, 'success');
+  }
+  return (
+    <div className="mt-2">
+      <div className="strong">Payment on your website</div>
+      {!codOn && !hasBank && <div className="form-error" role="alert"><span>There is no way to pay: turn on cash on delivery or add a bank account below. Until then the bot hands website orders to you.</span></div>}
+      {!hasBank ? <div className="help">Cash on delivery only. Add a bank account below, and customers can also pay in advance.</div> : (
+        <>
+          <div className="help">{codOn ? 'Customers choose cash on delivery or bank transfer.' : 'Bank transfer only.'} For a bank transfer the bot gives your account and asks for a screenshot. Check your account before you verify it: a screenshot can be faked.</div>
+          {codOn && (
+            <form className="row gap-1 mt-1" onSubmit={save}>
+              <label className="m0" htmlFor="web-advance">Advance payment for orders above Rs</label>
+              <input id="web-advance" className="mini num" type="number" min="0" step="1" placeholder="Never" value={above} onChange={(e) => setAbove(e.target.value)} />
+              {above.trim() !== text && <button className="btn ghost sm" disabled={busy}>Save</button>}
+            </form>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -209,7 +245,6 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
       {on && (
         <div className="mt-2">
           {b.unpaid && <div className="form-error" role="alert"><span>Your invoice is not paid, so the chat is hidden on your website. It comes back when the invoice is paid: <Link className="link" href="/billing">Billing</Link>.</span></div>}
-          {!codOn && <div className="form-error" role="alert"><span>Website orders are cash on delivery only, and yours is turned off. Until you turn it on, the bot hands those orders to you.</span></div>}
           <div className="help mb-2">{count(b.messages.used)} of {count(b.messages.limit)} messages used this month{b.messages.extra > 0 && <>, and {count(b.messages.extra)} extra left</>}. <Link className="link" href="/billing">Buy more</Link></div>
           <div className="strong" id="web-sites">1. Your website address</div>
           {b.sites.length > 0 && (
@@ -237,7 +272,8 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
           {todo
             ? <PasteGuide key={todo} line={line} site={todo} />
             : hosts[0] && <details className="mt-2"><summary className="link">Show my line and the steps again</summary><PasteGuide line={line} site={hosts[0]} /></details>}
-          <div className="help">{b.sites.length ? <>“Try it” opens a test page.</> : <>Want to try the bot first? <TestLink shopId={b.shopId} />.</>} An order you place there is a real one in your shop.</div>
+          <WebsitePayment saved={b.advanceAbove} hasBank={b.hasBank} codOn={codOn} onSaved={(advanceAbove) => setB((x) => x && { ...x, advanceAbove })} />
+          <div className="help mt-2">{b.sites.length ? <>“Try it” opens a test page.</> : <>Want to try the bot first? <TestLink shopId={b.shopId} />.</>} An order you place there is a real one in your shop.</div>
         </div>
       )}
     </div>

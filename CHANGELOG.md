@@ -2,13 +2,39 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-30 — Website chat: advance payment, and two rules against fake orders (not deployed)
+
+**Asked:** a way to pay in advance on the website; advance payment for orders above an amount; at most three
+open website orders per mobile number; and Rs 400 for 1,000 extra messages.
+
+**Now.** The website offers the shop's own payment methods, like WhatsApp. A bank order shows the merchant's
+account and a "Payment ka screenshot bhejein" button; the merchant checks their account and verifies it on the
+order page, and the visitor gets the receipt in the chat. Settings has "Advance payment for orders above Rs …"
+(empty: never). The fourth open order of a number is not placed: the owner gets the chat, no stock is held.
+
+- **The check is on the total when the order is placed, not only when it is read back.** An old Cash on
+  Delivery button, or a rule set meanwhile, would otherwise have got round it. Both rules were removed once
+  to see the tests fail, and they do.
+- **The receipt after "verify" was missing on the website**: `recordOutbound()` saved the text of an order
+  message and dropped what the chat box needs to show its file. Cash orders go another way, so step 1 never
+  showed it. Seen only by doing the whole order in a browser.
+- **The upload is not open to everybody**: a JPEG by its first bytes, 2 MB, five a day per chat, and only
+  while an order of that visitor waits for payment.
+- **The order page spoke of WhatsApp's 24-hour window** for a website order. It says "in the chat on your
+  website" there now.
+
+**Checked:** 856 backend tests; typecheck, lint, the portal's production build; in a browser the whole way:
+order, account, screenshot, the owner's page, verify, message in the chat, and on a phone width. No new SQL.
+**Not checked:** how the real AI reads "advance de dunga". It should come back as `payment: 'bank'`; the prompt
+was not changed, because a change has to be measured on the live model.
+
 ## 2026-12-30 — Website chat: 3,000 messages a month, and extra ones for sale (not deployed)
 
 **Asked:** the allowance is 3,000 **messages**, not chats, so that draining it cannot cost us more; a shop that
 runs out can buy more; the month's messages reset, bought ones carry over.
 
 **Now.** Billing shows the month's website messages, what is left of the bought ones, and "Buy more messages":
-an invoice (1,000 for `WEBSITE_PACK_PRICE_PAISA`, Rs 1,000 until the owners set it) paid by bank transfer and
+an invoice (1,000 for `WEBSITE_PACK_PRICE_PAISA`, Rs 400) paid by bank transfer and
 confirmed in the console like a plan's. With none left, new messages go to the owner, who can still answer.
 
 - **Counting messages made draining the merchant's problem.** With only the old limits one address could use

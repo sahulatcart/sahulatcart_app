@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **57 files, 846 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **57 files, 856 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -390,8 +390,15 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
 - **`send()` in `whatsapp/client.ts` is where the channels part.** A website message is not sent
   anywhere: the chat box reads `messages`. So whatever is more than text must be stored:
   `SendResult.raw` has to reach the row (`record()` does it).
-- **Website rules in the orchestrator:** a Pakistani mobile number is one of the delivery details, cash
-  on delivery only, no STOP opt-out, no bank instructions. A reply of the owner's and an order update
+- **Website rules in the orchestrator:** a Pakistani mobile number is one of the delivery details, and no
+  STOP opt-out. Payment is as on WhatsApp, with two rules more, because nobody there has proven their number:
+  orders above `settings.websiteAdvanceAbove` (paisa, null: never) take only a bank transfer, and one number
+  can have three undelivered website orders; the fourth goes to the owner (`tooManyOpen()`). **Ask
+  `kindsFor(t, total)`, never `t.pm.kinds`, whether an order may be cash on delivery.**
+- **A payment screenshot from the website** comes to `POST …/proof` as a JPEG the chat box made (at most 1600
+  pixels, no photo location), is taken only while an order of that visitor waits for one, and is filed by
+  `recordPaymentProof()`, as WhatsApp's are. No AI and no message of the allowance, so it works while the
+  owner has the chat. It never marks anything paid. A reply of the owner's and an order update
   need no WhatsApp number and no 24-hour window.
 - **3,000 messages a month, then bought ones, then the owner** (the owner's decision, 2026-12-30;
   [web-chat/messages.ts](backend/src/web-chat/messages.ts)). One message is one a visitor wrote and the bot

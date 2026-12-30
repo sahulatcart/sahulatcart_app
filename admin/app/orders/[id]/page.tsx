@@ -12,6 +12,7 @@ interface Detail {
   order: { id: string; order_number: string; status: string; payment_method: string; payment_status: string; subtotal: number; discount_total: number; delivery_charge: number; total: number; delivery_name: string; delivery_address: string; delivery_area: string; delivery_city: string; delivery_phone: string; placed_at: string | null; created_at: string; courier: string | null; tracking_ref: string | null; eta_text: string | null };
   items: { name_snapshot: string; quantity: number; unit_price: number; discount: number; line_total: number }[];
   windowExpiresAt: string | null;
+  website?: boolean;
   pendingBuyerNotice: 'payment_update' | 'order_sent' | null;
   noticePricePaisa: number;
   history: { from_status: string | null; to_status: string; changed_by: string; note: string | null; created_at: string }[];
@@ -74,6 +75,7 @@ export default function OrderDetail() {
   if (!d) return <AppShell><div className="skeleton" style={{ height: 40, width: 260, marginBottom: 20 }} /><div className="split"><div className="skeleton" style={{ height: 260 }} /><div className="skeleton" style={{ height: 200 }} /></div></AppShell>;
   const o = d.order;
   const claimed = o.payment_status === 'claimed';
+  const where = d.website ? 'in the chat on your website' : 'on WhatsApp';
   const cancellable = !['delivered', 'cancelled', 'returned'].includes(o.status);
   const idx = stageIndex(o.status);
   const canPrepare = ['confirmed', 'paid'].includes(o.status);
@@ -101,7 +103,7 @@ export default function OrderDetail() {
             </div>
           )}
           {o.status === 'dispatched' && <button className="btn" disabled={busy} onClick={() => act('delivered', undefined, 'Marked as delivered')}><PackageCheck aria-hidden /> Mark delivered</button>}
-          {o.status === 'preparing' && <div className="hint mt-1">The buyer gets a WhatsApp message with the courier and estimate if they wrote in the last 24 hours; otherwise a paid notice appears below.</div>}
+          {o.status === 'preparing' && <div className="hint mt-1">{d.website ? 'The buyer gets the courier and estimate in the chat on your website.' : 'The buyer gets a WhatsApp message with the courier and estimate if they wrote in the last 24 hours; otherwise a paid notice appears below.'}</div>}
           {(o.courier || o.tracking_ref || o.eta_text) && <div className="hint mt-1">{[o.courier, o.tracking_ref, o.eta_text].filter(Boolean).join(' · ')}</div>}
           {d.history.length > 0 && (
             <details className="mt-2">
@@ -170,7 +172,7 @@ export default function OrderDetail() {
               <button className="btn block" disabled={o.payment_status === 'cod_collected' || busy} onClick={() => act('payment/cod-collected', undefined, 'Marked collected')}><Check aria-hidden /> Mark cash collected</button>
             )}
             {o.payment_method === 'unset' && <div className="hint">The buyer hasn&apos;t chosen a payment method yet.</div>}
-            {o.payment_method === 'bank_transfer' && claimed && <WindowNote until={d.windowExpiresAt} pricePaisa={d.noticePricePaisa} />}
+            {o.payment_method === 'bank_transfer' && claimed && (d.website ? <div className="hint mt-1">From your website. The customer is told in the chat there.</div> : <WindowNote until={d.windowExpiresAt} pricePaisa={d.noticePricePaisa} />)}
             {d.pendingBuyerNotice && (
               <>
                 <div className="divider" />
@@ -182,7 +184,7 @@ export default function OrderDetail() {
               <>
                 <div className="divider" />
                 <button className="btn danger-ghost block" disabled={busy} onClick={cancel}><X aria-hidden /> Cancel order</button>
-                <div className="hint mt-1">Items go back into stock and the buyer is told on WhatsApp.</div>
+                <div className="hint mt-1">Items go back into stock and the buyer is told {where}.</div>
               </>
             )}
           </div>
@@ -204,14 +206,14 @@ export default function OrderDetail() {
         </div>
       )}
       <ConfirmDialog open={ask === 'cancel'} onClose={() => setAsk(null)} onConfirm={() => { setAsk(null); act('cancel', undefined, 'Order cancelled'); }} title="Cancel this order?" confirmLabel="Cancel order" danger busy={busy}>
-        <p className="m0">Its items go back into stock and the buyer is told on WhatsApp.</p>
+        <p className="m0">Its items go back into stock and the buyer is told {where}.</p>
       </ConfirmDialog>
       <ConfirmDialog open={ask === 'reject'} onClose={() => setAsk(null)} onConfirm={() => { setAsk(null); act('payment/reject', { reason: reason.trim() }, 'Payment rejected'); }} title="Reject this payment?" confirmLabel="Reject payment" danger busy={busy}>
         <p>The buyer is asked for a valid screenshot. The order stays open.</p>
         <div className="field mb-0">
           <label htmlFor="reject-reason">Reason for the buyer (optional)</label>
           <input id="reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="amount kam hai" maxLength={200} />
-          <div className="hint mt-1">The buyer reads this on WhatsApp exactly as you type it. Leave it empty to only ask for a valid screenshot.</div>
+          <div className="hint mt-1">The buyer reads this {where} exactly as you type it. Leave it empty to only ask for a valid screenshot.</div>
         </div>
       </ConfirmDialog>
     </AppShell>

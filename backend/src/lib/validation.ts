@@ -43,6 +43,7 @@ export const invalidSettingsField = firstInvalid({
   deliveryConfigured: bool, // "one charge for everywhere" was chosen on purpose (readiness, P2)
   codEnabled: bool,
   paymentInstructions: (v) => typeof v === 'string' && v.length <= 500, // shown under the bank details
+  websiteAdvanceAbove: optional((v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 1_000_000_000), // paisa; website orders above it are paid in advance, null: never
   unpaidExpiryHours: (v) => Number.isInteger(v) && (v as number) >= 6 && (v as number) <= 72, // P4: bank orders with no screenshot
   botEnabled: bool,
   upsellEnabled: bool,

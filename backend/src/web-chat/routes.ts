@@ -6,7 +6,8 @@ import { serialize } from '../lib/keyed-queue';
 import { logger } from '../lib/logger';
 import { notify } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
-import { ORDER_FLOW_STATES, runOrchestrator } from '../orchestrator/orchestrator';
+import { fallbackText, ORDER_FLOW_STATES, runOrchestrator } from '../orchestrator/orchestrator';
+import { recordPaymentProof } from '../orchestrator/payment-service';
 import type { NormalizedMessage } from '../whatsapp/types';
 import { hostOf, markSeen, openShop, siteFor, type Shop, type Site } from './access';
 import { readChat, visitorId, type WebMessage } from './channel';
@@ -28,10 +29,11 @@ const DAY = 24 * HOUR;
  * Every limit but the monthly one (messages.ts). The address limits keep one person from using up a shop's
  * month. Mobile networks put many customers behind one address, so they are wide, and counted per shop.
  */
-export const LIMITS = { messagesPerMinute: 10, answersPerDay: 40, newChatsPerHour: 60, answersPerAddressPerDay: 200 };
+export const LIMITS = { messagesPerMinute: 10, answersPerDay: 40, newChatsPerHour: 60, answersPerAddressPerDay: 200, screenshotsPerDay: 5 };
 
 const SLOW_DOWN = 'Thoda ruk kar likhein, shukriya.';
 const NOT_NOW = 'Maazrat, is waqt chat par jawab nahi de sakte. Baraye meharbani shop se phone ya WhatsApp par rabta karein.';
+const NOTHING_OWED = 'Abhi koi order payment ke intezar mein nahi hai.';
 const OWNER_WILL_REPLY = 'Shukriya! Baqi baat malik khud karenge, thodi dair mein yahin reply aayega.';
 
 const Incoming = z.object({
@@ -42,6 +44,10 @@ const Incoming = z.object({
   buttonId: z.string().max(200).optional(),
 });
 const After = Incoming.pick({ after: true });
+/** A payment screenshot. The chat box makes every picture a JPEG of at most 1600 pixels first, so anything else is not from it. */
+const MAX_PROOF_BYTES = 2 * 1024 * 1024;
+const Proof = Incoming.pick({ id: true, after: true }).extend({ image: z.string().min(100).max(Math.ceil(MAX_PROOF_BYTES / 3) * 4) });
+const isJpeg = (b: Buffer): boolean => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
 const KEY_RE = /^[0-9a-f]{64}$/;
 
 // shortcut: in memory, so a restart forgets it and it holds for one backend instance only; move it to
@@ -85,9 +91,27 @@ async function startChat(db: SupabaseClient, shop: Shop, site: Site | null, waId
   return newChat(db, shop.merchantId, customer.data.id as string, site);
 }
 
-interface Answer { messages: WebMessage[]; /** The owner has this chat: the chat box then asks for news more often. */ live: boolean }
+interface Answer {
+  messages: WebMessage[];
+  /** The owner has this chat: the chat box then asks for news more often. */
+  live: boolean;
+  /** An order of this visitor waits for its payment screenshot: the chat box shows the button to send one. */
+  proof?: boolean;
+}
 /** A line for this visitor only: it is not part of the chat and not saved. */
 const aside = (text: string): Answer => ({ messages: [{ id: `aside-${Date.now()}`, at: '', from: 'shop', text }], live: false });
+
+/** The visitor's order that waits for a payment screenshot. One that has arrived is the owner's to check first. */
+async function owedOrder(db: SupabaseClient, chat: Chat): Promise<{ id: string } | null> {
+  const { data, error } = await db.from('orders').select('id, payment_status').eq('customer_id', chat.customer_id).eq('status', 'awaiting_payment').order('placed_at', { ascending: false }).limit(1).maybeSingle();
+  if (error) throw new Error(`website order lookup failed: ${error.message}`);
+  return data && data.payment_status !== 'claimed' ? { id: data.id as string } : null;
+}
+
+async function answerFor(db: SupabaseClient, chat: Chat, after?: string): Promise<Answer> {
+  const [messages, owed] = await Promise.all([readChat(db, chat.id, after), owedOrder(db, chat)]);
+  return { messages, live: chat.status === 'human_takeover', proof: !!owed };
+}
 
 export async function webChatRoutes(app: FastifyInstance): Promise<void> {
   const db = getServiceClient();
@@ -105,6 +129,7 @@ export async function webChatRoutes(app: FastifyInstance): Promise<void> {
   const base = '/api/v1/web-chat/:shop';
   app.options(base, async (_req, reply) => reply.code(204).send());
   app.options(`${base}/messages`, async (_req, reply) => reply.code(204).send());
+  app.options(`${base}/proof`, async (_req, reply) => reply.code(204).send());
 
   /** Asked on every page view, so it creates nothing. No answer means no chat icon. */
   app.get(base, async (req) => {
@@ -118,7 +143,7 @@ export async function webChatRoutes(app: FastifyInstance): Promise<void> {
     const query = After.safeParse(req.query);
     if (typeof key !== 'string' || !KEY_RE.test(key) || !query.success) return reply.code(400).send({ error: 'bad_request' });
     const chat = await chatOf(db, shopId(req), visitorId(key), siteOf(req, (await openShop(db, shopId(req)))!) ?? null);
-    return chat ? { messages: await readChat(db, chat.id, query.data.after), live: chat.status === 'human_takeover' } : { messages: [], live: false };
+    return chat ? answerFor(db, chat, query.data.after) : { messages: [], live: false };
   });
 
   app.post(`${base}/messages`, async (req, reply): Promise<Answer | undefined> => {
@@ -135,6 +160,44 @@ export async function webChatRoutes(app: FastifyInstance): Promise<void> {
     });
     return answer;
   });
+
+  app.post(`${base}/proof`, { bodyLimit: MAX_PROOF_BYTES * 2 }, async (req, reply): Promise<Answer | undefined> => {
+    const key = req.headers['x-visitor'];
+    const body = Proof.safeParse(req.body);
+    const picture = body.success ? Buffer.from(body.data.image, 'base64') : null;
+    if (typeof key !== 'string' || !KEY_RE.test(key) || !body.success || !picture || !isJpeg(picture)) return reply.code(400).send({ error: 'bad_picture' });
+    const waId = visitorId(key);
+    let answer: Answer | undefined;
+    await serialize(`${shopId(req)}:${waId}`, async () => {
+      const shop = (await openShop(db, shopId(req)))!;
+      answer = await proof(db, shop, siteOf(req, shop) ?? null, waId, picture, body.data);
+    });
+    return answer;
+  });
+}
+
+/**
+ * A payment screenshot from the website. No AI sees it and it uses none of the shop's messages, so it works while the owner
+ * has the chat too. It is taken only while an order of this visitor waits for one: the shop's storage is not open to anybody else.
+ */
+async function proof(db: SupabaseClient, shop: Shop, site: Site | null, waId: string, picture: Buffer, msg: z.infer<typeof Proof>): Promise<Answer> {
+  const { merchantId } = shop;
+  const chat = await chatOf(db, merchantId, waId, site);
+  if (!chat) return aside(NOTHING_OWED);
+  const messageId = `web:${chat.id}:${msg.id}`;
+  const again = await db.from('messages').select('id').eq('wa_message_id', messageId).maybeSingle();
+  if (again.data) return answerFor(db, chat, msg.after); // the same picture sent twice
+  const owed = await owedOrder(db, chat);
+  const pay = owed && (await db.from('payments').select('id, amount').eq('order_id', owed.id).maybeSingle()).data;
+  if (!owed || !pay) return aside(NOTHING_OWED);
+  if (tooMany(`proof:${chat.id}`, LIMITS.screenshotsPerDay, DAY)) return aside(NOT_NOW);
+  // A failure is a 500, and the chat box offers to send the same picture again.
+  if (!(await recordPaymentProof(db, merchantId, owed.id, { buffer: picture, mimeType: 'image/jpeg' }, pay))) throw new Error('website payment screenshot not saved');
+  const row = { conversation_id: chat.id, merchant_id: merchantId };
+  await db.from('messages').insert({ ...row, direction: 'inbound', sender: 'customer', type: 'image', raw_type: 'image', body: 'Payment screenshot', wa_message_id: messageId, status: 'delivered' });
+  await db.from('messages').insert({ ...row, direction: 'outbound', sender: 'bot', type: 'text', body: fallbackText({ kind: 'payment_received' }), status: 'sent' });
+  await db.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', chat.id);
+  return answerFor(db, chat, msg.after);
 }
 
 async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: string, ip: string, msg: z.infer<typeof Incoming>): Promise<Answer> {
@@ -174,8 +237,7 @@ async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: str
       await runOrchestrator(db, { merchantId, conversationId: chat.id, phoneNumberId: `web:${merchantId}`, customerId: chat.customer_id, customerWaId: waId, site }, message);
     }
   }
-  const now = await chatOf(db, merchantId, waId, site);
-  return { messages: await readChat(db, chat.id, msg.after), live: now?.status === 'human_takeover' };
+  return answerFor(db, (await chatOf(db, merchantId, waId, site)) ?? chat, msg.after);
 }
 
 /** One visitor may not use up the shop's AI budget: past the day's answers, the owner has the chat. */
