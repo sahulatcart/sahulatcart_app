@@ -291,6 +291,23 @@ describe('PATCH /api/v1/admin/profile and the logo (P2 step 1)', () => {
     expect((await app.inject({ method: 'PATCH', url: '/api/v1/admin/profile', headers: owner, payload: {} })).statusCode).toBe(400);
   });
 
+  // One phone, one shop (2026-12-29): without this, signing up with a spare number and changing it here walks round the rule.
+  it('refuses a phone another shop already has (409 phone_in_use) and writes nothing', async () => {
+    fake.add('merchants', { id: 'merchant-2', business_name: 'Bilal Mobiles', phone: '923005550000', settings: {} });
+    const r = await app.inject({ method: 'PATCH', url: '/api/v1/admin/profile', headers: owner, payload: { address: 'Shop 9, Anarkali', phone: '+92 300 5550000' } });
+    expect(r.statusCode).toBe(409);
+    expect(r.json().error.code).toBe('phone_in_use');
+    expect(merchant()).toMatchObject({ phone: '923001234567', address: 'Shop 4, Liberty Market' });
+  });
+
+  it('a phone that is not changing is not checked: shops that shared a number before the rule can still save', async () => {
+    fake.rows('merchants').find((m) => m.id === 'merchant-2')!.phone = '923001234567';
+    const r = await app.inject({ method: 'PATCH', url: '/api/v1/admin/profile', headers: owner, payload: { address: 'Shop 4, Liberty Market, Lahore', phone: '0300 1234567' } });
+    expect(r.statusCode).toBe(200);
+    expect(merchant()).toMatchObject({ phone: '923001234567', address: 'Shop 4, Liberty Market, Lahore' });
+    fake.rows('merchants').pop(); // merchant-2
+  });
+
   it('staff may not edit the profile', async () => {
     const r = await app.inject({ method: 'PATCH', url: '/api/v1/admin/profile', headers: staff, payload: { ownerName: 'X' } });
     expect(r.statusCode).toBe(403);

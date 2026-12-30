@@ -197,3 +197,34 @@ describe('POST /api/v1/signup/bootstrap', () => {
     expect(r.json().merchant.business_name).toBe('Ali Garments');
   });
 });
+
+// One phone, one shop (2026-12-29). A second account with a new email and an owner phone another
+// shop already has used to be accepted: the email was checked, the phone never.
+describe('POST /api/v1/signup/bootstrap: one phone, one shop', () => {
+  const second = { ...auth('jwt.second.sig'), 'x-forwarded-for': '203.0.113.78' }; // its own rate-limit bucket, as above
+
+  it('refuses a phone another shop already has, however it is typed, and creates nothing (409 phone_in_use)', async () => {
+    const r = await app.inject({ method: 'POST', url: '/api/v1/signup/bootstrap', headers: second, payload: { phone: '0300-1234567' } });
+    expect(r.statusCode).toBe(409);
+    expect(r.json().error.code).toBe('phone_in_use');
+    expect(r.json().error.message).toMatch(/number/i);
+    expect(r.json().error.message).not.toMatch(/violat|constraint|duplicate/i);
+    expect(fake.rows('merchants')).toHaveLength(1);
+    expect(fake.rows('merchant_users').filter((u) => u.auth_user_id === 'user-second')).toHaveLength(0);
+    expect(fake.rows('subscriptions')).toHaveLength(1); // no second free trial
+  });
+
+  it('the same login gets its shop once it gives a number of its own', async () => {
+    const r = await app.inject({ method: 'POST', url: '/api/v1/signup/bootstrap', headers: second });
+    expect(r.statusCode).toBe(200);
+    expect(fake.rows('merchants')).toHaveLength(2);
+    expect(fake.rows('merchants')[1]).toMatchObject({ email: 'second@shop.pk', phone: '923009998877' });
+  });
+
+  it('a login that already has a shop gets it back, though its own number is of course "in use"', async () => {
+    const r = await app.inject({ method: 'POST', url: '/api/v1/signup/bootstrap', headers: { ...auth('jwt.ali.sig'), 'x-forwarded-for': '203.0.113.78' } });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ existing: true });
+    expect(fake.rows('merchants')).toHaveLength(2);
+  });
+});

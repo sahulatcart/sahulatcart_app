@@ -92,12 +92,32 @@ export function signupProfile(src: Record<string, unknown>): SignupProfile | { e
   return { shopName, ownerName, phone, attestations };
 }
 
+export const PHONE_IN_USE = 'A shop already uses this WhatsApp number. Use another number, or contact us if it is yours.';
+
+/**
+ * One phone, one shop (since 2026-12-29): does a shop other than `except` have this owner phone?
+ * `phone` is digits only, and so is every stored one (sign-up and the profile edit are the only
+ * writers), so this is an exact match. It is a look before the write, not a unique index: two
+ * shops shared a number before the rule and keep it, and a shop the founders set up by hand may too.
+ */
+export async function phoneInUse(db: SupabaseClient, phone: string, except?: string): Promise<boolean> {
+  let q = db.from('merchants').select('id').eq('phone', phone);
+  if (except) q = q.neq('id', except);
+  const { data, error } = await q.limit(1);
+  if (error) throw new Error(`phone lookup failed: ${error.message}`);
+  return !!data?.length;
+}
+
 /** Create the shop and owner membership in one transaction (migration 0012); idempotent per user. */
 export async function bootstrapMerchant(
   db: SupabaseClient,
   user: { id: string; email: string },
   p: SignupProfile,
-): Promise<{ merchantId: string; role: string } | { error: string; conflict?: 'inactive_membership' | 'email_in_use' }> {
+): Promise<{ merchantId: string; role: string } | { error: string; conflict?: 'inactive_membership' | 'email_in_use' | 'phone_in_use' }> {
+  // Only a login with no shop row is asked: one that has a shop gets it back from the function
+  // below (its own number is "in use", by itself), and a deactivated one is told so, as before.
+  const mine = await db.from('merchant_users').select('id').eq('auth_user_id', user.id).limit(1);
+  if (!mine.data?.length && (await phoneInUse(db, p.phone))) return { conflict: 'phone_in_use', error: PHONE_IN_USE };
   const r = await db.rpc('create_merchant_for_user', {
     p_auth_user: user.id,
     p_email: user.email,

@@ -2,6 +2,53 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-29 — One phone, one shop: sign-up accepted a number another shop already had (not deployed)
+
+**Asked:** Fazal opened a second account with a new email and the phone he had already used, and it
+was accepted. He asked why, then to block it.
+
+**Cause.** Nothing was broken: the check was never written. `merchants.email` is unique and
+`create_merchant_for_user()` answers `email_in_use`; the phone was only checked for being a
+Pakistani mobile. So a new email was a new shop and a new 15-day trial. The number a shop *sells*
+from was always safe (`whatsapp_numbers.phone_number_id`, 409 `number_in_use`); this is the owner's
+own phone, the one the handshake and the test order come from.
+
+**Now.** `phoneInUse()` in `lib/signup.ts`, called by `bootstrapMerchant()` and by
+`PATCH /admin/profile`: a phone another shop has is 409 `phone_in_use`, "A shop already uses this
+WhatsApp number. Use another number, or contact us if it is yours." `/auth/confirmed` shows its
+details form for that answer, with the shop name and owner name kept and the number empty.
+
+- **In code, not in SQL, and no unique index.** Two shops already share a number (the test above),
+  so an index cannot be created, and without one a line in the SQL function is the same look before
+  the write, plus a migration to apply by hand. In code it is live with the deploy. Every stored
+  phone is digits only (sign-up and the profile edit are the only writers; the by-hand route and
+  the seed set none), so an exact match is enough.
+- **The order of the checks matters.** Asked first, a login that already has a shop would be
+  refused for its own number, and a deactivated one would be told "number in use" instead of
+  `inactive_membership`. So only a login with no `merchant_users` row is asked. Taking that
+  condition out fails four existing tests and one new one.
+- **The profile edit had to be covered too**, or signing up with any spare number and changing it
+  there walks round the rule. Only a *changing* phone is checked: the wizard sends the phone with
+  every save, and without that the two shops that already share a number could never save again.
+- **Not checked on the public sign-up form.** That would let anyone ask whether a number belongs to
+  a merchant; the form does not reveal emails either. The cost: the refusal comes after the
+  confirmation email, and there the page showed "Something went wrong · Try signing in", a dead end
+  for a login with no shop. Found by walking the flow in a browser, not by a test.
+
+**Left as it is, and worth knowing:**
+- The phone is not verified at sign-up. A mistyped or borrowed number now blocks its real owner
+  until one of us clears it in the database. The message says to contact us.
+- Two sign-ups with one number in the same instant can both pass. Nothing is gained by it.
+- **A merchant with one number** must save a second phone as "your WhatsApp number", because the
+  handshake and the test order are texts *to* the shop number and a number cannot message itself
+  (the connect card says so). That second phone can now be used for one shop only, so a helper, or
+  one of us, cannot set up two shops from their own phone.
+
+**Checked.** Five new tests, three watched failing first (200 where 409 was expected); the other
+two guard against refusing too much and fail when their condition is removed. Backend 791 tests in
+55 files. In a browser over a mock backend: a taken number shows the form with the message, the
+same number again is refused again, another number opens the wizard.
+
 ## 2026-12-29 — A scheduled query keeps Supabase from being paused (starts when merged)
 
 Branch `chore/keep-supabase-awake`. Uzair asked for a query every 2 days, because Supabase pauses a free project
