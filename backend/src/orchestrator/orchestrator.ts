@@ -4,7 +4,7 @@ import { logger } from '../lib/logger';
 import { decide } from '../negotiation';
 import type { NegotiationDefaults, ProductPricing } from '../negotiation/types';
 import { getLlmClient, isTemplateOnly, LlmUnavailableError, type ComposeContext, type ReplySpec, type TurnRead } from '../llm';
-import { sendButtons, sendDocument, sendImage, sendText } from '../whatsapp/client';
+import { sendButtons, sendDocument, sendImage, sendText, type SendResult } from '../whatsapp/client';
 import { chargeLlmCall, DEFAULT_LLM_DAILY_CAP, FREE_QUOTA, outboundThisMonth, withLlmBudget } from '../lib/usage';
 import { billingMode } from '../lib/billing';
 import { codOn } from '../lib/validation';
@@ -16,7 +16,8 @@ import type { NormalizedMessage } from '../whatsapp/types';
 import { resolveProduct, type CatalogItem } from './resolve';
 import { pickUpsell, type UpsellCandidate } from './upsell';
 import { priceGuardOk, priceNumbers, sanctionedNumbers } from './guard';
-import { samePhone } from '../lib/phone';
+import { isPakistaniMobile, phoneDigits, samePhone } from '../lib/phone';
+import { isWebVisitor } from '../web-chat/channel';
 import { matchZone, type Zone } from './delivery';
 import { confirmBankOrder, confirmCodOrder, createDraftOrder, OUT_OF_STOCK, switchBankOrderToCod, type DeliveryInfo } from './order-service';
 import { todayHoursText } from '../lib/hours';
@@ -422,6 +423,7 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
     botName: persona.name,
     style: persona.style === 'narm' || persona.style === 'sakht' ? persona.style : 'standard',
     language: 'roman_urdu',
+    website: isWebVisitor(ctx.customerWaId),
   };
 
   const convoRes = await db.from('conversations').select('current_state, context, status, unread_count').eq('id', ctx.conversationId).single();
@@ -495,7 +497,8 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
   }
 
   // P5 (FR-P5.2): the exact STOP words work in every state, before any LLM call.
-  if (message.type !== 'image' && STOP_RE.test(text)) return optOut(db, ctx, context);
+  // Not on a website: nothing is sent to a visitor there, so it is a message like any other.
+  if (message.type !== 'image' && !cc.website && STOP_RE.test(text)) return optOut(db, ctx, context);
   // P8.5: the chat so far goes to every AI call as context (the current message is excluded).
   cc.history = await recentHistory(db, ctx.conversationId, message.waMessageId);
 
@@ -511,7 +514,7 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
       await chargeLlmCall(); // M5 daily AI cap → the same handoff as an outage
       return await getLlmClient().readTurn({
         text: describeMessage(message), businessName: cc.businessName, botName: cc.botName, style: cc.style,
-        facts: t.facts, situation: t.situation, history: cc.history,
+        facts: t.facts, situation: t.situation, history: cc.history, website: cc.website,
       });
     } catch (e) {
       if (!(e instanceof LlmUnavailableError)) logger.error({ err: (e as Error).message }, 'turn read failed');
@@ -552,7 +555,8 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
   // mode the same way: new chats go to the merchant, a buyer already in checkout finishes.
   if (!ORDER_FLOW_STATES.includes(t.state)) {
     const billing = await billingMode(db, merchant as Parameters<typeof billingMode>[1]);
-    if (billing.mode === 'handoff') {
+    // The allowance is WhatsApp's; website chats have their own, checked before a chat starts (web-chat/routes.ts).
+    if (billing.mode === 'handoff' && !(cc.website && billing.reason === 'limit')) {
       await handoff(t, billing.reason === 'limit'
         ? "This shop's conversation allowance for the month is used up, so the bot handed this chat to you. Billing has the details."
         : 'This shop has an unpaid invoice, so the bot hands new chats to you until it is paid. Billing has the details.');
@@ -659,8 +663,9 @@ async function loadShopAndOrders(t: Turn): Promise<void> {
   // is not false, bank transfer only with an active bank account. The default account comes first.
   const s = (t.merchant.settings ?? {}) as { codEnabled?: boolean; paymentInstructions?: string };
   const cod = codOn(s);
-  const bankRow = (bank.data as BankRow | null) ?? null;
-  t.pm = { cod, bank: bankRow, instructions: s.paymentInstructions?.trim() || null, kinds: [...(cod ? ['cod' as const] : []), ...(bankRow ? ['bank' as const] : [])] };
+  // On a website only COD: a visitor cannot send the screenshot a bank order waits for.
+  const bankRow = t.cc.website ? null : (bank.data as BankRow | null) ?? null;
+  t.pm = { cod, bank: bankRow, instructions: bankRow || !t.cc.website ? s.paymentInstructions?.trim() || null : null, kinds: [...(cod ? ['cod' as const] : []), ...(bankRow ? ['bank' as const] : [])] };
   t.zones = (zones.data ?? []) as Zone[];
   t.lastOrder = (last.data as OrderLite | null) ?? null;
   t.pendingOrder = (pend.data as OrderLite | null) ?? null;
@@ -747,7 +752,9 @@ const STATUS_EN: Record<string, string> = {
 };
 const DELIVERY_PARTS: [keyof DeliveryInfo, string][] = [['name', 'naam'], ['address', 'poora address'], ['area', 'area/shehar']];
 const deliveryOf = (context: Ctx): Partial<DeliveryInfo> => (context.delivery ?? {}) as Partial<DeliveryInfo>;
-const missingDelivery = (context: Ctx): string[] => DELIVERY_PARTS.filter(([k]) => !deliveryOf(context)[k]).map(([, label]) => label);
+/** WhatsApp proves the buyer's number; a website does not, so there the bot has to ask for it. */
+const deliveryParts = (t: Turn): typeof DELIVERY_PARTS => (t.cc.website ? [...DELIVERY_PARTS, ['phone', 'mobile number (jaise 0300 1234567)']] : DELIVERY_PARTS);
+const missingDelivery = (t: Turn): string[] => deliveryParts(t).filter(([k]) => !deliveryOf(t.context)[k]).map(([, label]) => label);
 /** The product in focus, and the price the bot last stated for it (null when none was). */
 function onTable(t: Turn): { product: CatalogItem; price: number | null } | null {
   const product = t.catalog.find((c) => c.id === t.context.activeProductId);
@@ -766,7 +773,7 @@ function situationText(t: Turn): string {
   L.push(t.cart.length ? `Order being built (not placed): ${t.cart.map((c) => `${c.name} x${c.quantity} at Rs ${rupees(c.unit)} each`).join('; ')}.` : 'Order being built: nothing yet.');
   if (t.cart.length) {
     const d = deliveryOf(t.context);
-    L.push(`Delivery details so far: name ${d.name ?? 'not given'}; address ${d.address ?? 'not given'}; area ${d.area ?? 'not given'}; city ${d.city ?? 'not given'}.`);
+    L.push(`Delivery details so far: name ${d.name ?? 'not given'}; address ${d.address ?? 'not given'}; area ${d.area ?? 'not given'}; city ${d.city ?? 'not given'}${t.cc.website ? `; mobile number ${d.phone ?? 'not given'}` : ''}.`);
   }
   L.push(`The system is waiting for: ${waitingFor(t)}.`);
   const o = t.lastOrder;
@@ -783,7 +790,7 @@ function waitingFor(t: Turn): string {
     : `the buyer's choice of payment method for the order it read back (total Rs ${rupees(p.total)}); choosing one places the order`;
   if (p?.kind === 'cancel') return 'a yes or no to its question "cancel this order?"';
   if (p?.kind === 'switch_cod') return 'a yes or no to its question "change this order to Cash on Delivery?"';
-  if (t.state === 'collecting_delivery') return `the buyer's delivery details (still missing: ${missingDelivery(t.context).join(', ') || 'nothing'})`;
+  if (t.state === 'collecting_delivery') return `the buyer's delivery details (still missing: ${missingDelivery(t).join(', ') || 'nothing'})`;
   if ((t.state === 'selecting_payment' || t.state === 'confirming') && t.pendingOrder?.status === 'draft') return 'the buyer to say what to change in the order being built, or yes to have it read back again';
   if (t.state === 'awaiting_payment_proof') return t.pendingOrder?.payment_status === 'claimed' ? 'nothing: the payment screenshot arrived and the shop is checking it' : 'the screenshot of the bank transfer';
   if (t.state === 'negotiating') return 'the buyer to accept its price, or to offer another';
@@ -801,7 +808,7 @@ function resumeLine(t: Turn): string | null {
     : `Aapke order ka total Rs ${rupees(p.total)} hai. Payment Cash on Delivery karenge ya Bank Transfer?`;
   if (p?.kind === 'cancel') return 'Order cancel kar doon? "haan" ya "nahi" likh dein.';
   if (p?.kind === 'switch_cod') return 'Order ko Cash on Delivery par kar doon? "haan" ya "nahi" likh dein.';
-  if (t.state === 'collecting_delivery') return askDeliveryLine(t.context);
+  if (t.state === 'collecting_delivery') return askDeliveryLine(t);
   if ((t.state === 'selecting_payment' || t.state === 'confirming') && t.pendingOrder?.status === 'draft') return 'Order mein kuch change karna ho to bata dein, warna "haan" likh dein.';
   if (t.state === 'awaiting_payment_proof') return t.pendingOrder?.payment_status === 'claimed' ? null : 'Payment ka screenshot yahan bhej dein, verify kar ke order confirm karte hain.';
   if (t.state === 'negotiating') {
@@ -811,10 +818,10 @@ function resumeLine(t: Turn): string | null {
   return null;
 }
 
-function askDeliveryLine(context: Ctx): string {
-  const missing = missingDelivery(context);
-  return missing.length === DELIVERY_PARTS.length || !missing.length
-    ? 'Order ke liye apna poora naam, address aur area/shehar bhej dein.'
+function askDeliveryLine(t: Turn): string {
+  const missing = missingDelivery(t);
+  return missing.length === deliveryParts(t).length || !missing.length
+    ? `Order ke liye apna poora naam, ${t.cc.website ? 'mobile number, ' : ''}address aur area/shehar bhej dein.`
     : `Order ke liye apna ${missing.join(' aur ')} bhi bata dein.`;
 }
 
@@ -840,17 +847,17 @@ function vetted(t: Turn, reply: string): string {
 }
 
 // ── Sending and saving ───────────────────────────────────────────────────────
-async function record(t: { db: SupabaseClient; ctx: OrchestratorCtx }, type: string, body: string, waMessageId: string | null | undefined): Promise<void> {
+async function record(t: { db: SupabaseClient; ctx: OrchestratorCtx }, type: string, body: string, { waMessageId, raw }: SendResult): Promise<void> {
   await t.db.from('messages').insert({
     conversation_id: t.ctx.conversationId, merchant_id: t.ctx.merchantId, direction: 'outbound', sender: 'bot',
-    type, body, wa_message_id: waMessageId, status: waMessageId ? 'sent' : 'queued',
+    type, body, wa_message_id: waMessageId, status: waMessageId ? 'sent' : 'queued', ...(raw ? { raw } : {}),
   });
 }
 
 /** One text to the buyer; the chat's state is left as it is. */
 async function sendLine(db: SupabaseClient, ctx: OrchestratorCtx, text: string): Promise<void> {
   const sent = await sendText(ctx.phoneNumberId, ctx.customerWaId, text);
-  await record({ db, ctx }, 'text', text, sent.waMessageId);
+  await record({ db, ctx }, 'text', text, sent);
 }
 
 /** Where the chat stands now. Every save is stamped, which is how a step left for a day is recognised. */
@@ -868,7 +875,7 @@ async function say(t: Turn, text: string, state: BotState = t.state, context: Ct
 /** Like say(), but sends a product image with the text as caption. */
 async function sayImage(t: Turn, link: string, caption: string, state: BotState, context: Ctx): Promise<void> {
   const sent = await sendImage(t.ctx.phoneNumberId, t.ctx.customerWaId, link, caption);
-  await record(t, 'image', caption, sent.waMessageId);
+  await record(t, 'image', caption, sent);
   await save(t, state, context);
 }
 
@@ -876,7 +883,7 @@ async function sayImage(t: Turn, link: string, caption: string, state: BotState,
 async function sayButtons(t: Turn, body: string, buttons: { id: string; title: string }[], state: BotState, context: Ctx): Promise<void> {
   if (body.length > 1000) return say(t, body, state, context); // WhatsApp refuses a longer button message; the typed answer still works
   const sent = await sendButtons(t.ctx.phoneNumberId, t.ctx.customerWaId, body, buttons);
-  await record(t, 'interactive', `${body} [${buttons.map((b) => b.title).join(' / ')}]`, sent.waMessageId);
+  await record(t, 'interactive', `${body} [${buttons.map((b) => b.title).join(' / ')}]`, sent);
   await save(t, state, context);
 }
 
@@ -944,7 +951,7 @@ async function readBack(t: Turn, orderId: string, method: PaymentMethodKind | nu
   if (!order || order.status !== 'draft' || !items.length) {
     return handoff(t, 'The order being built could not be found, so the bot handed this chat to you. Please take the order by hand.');
   }
-  if (!t.pm.kinds.length) return handoff(t, NO_METHOD_NOTE);
+  if (!t.pm.kinds.length) return handoff(t, t.cc.website ? 'Orders on your website are cash on delivery only, and it is turned off in Settings. Please take this order by hand.' : NO_METHOD_NOTE);
   // One method: nothing to choose. A method the shop does not take is never read back.
   const offered = method && t.pm.kinds.includes(method) ? method : null;
   const chosen = t.pm.kinds.length === 1 ? t.pm.kinds[0]! : offered;
@@ -956,6 +963,7 @@ async function readBack(t: Turn, orderId: string, method: PaymentMethodKind | nu
     `Total: Rs ${rupees(order.total)}`,
     chosen ? `Payment: ${METHOD_LABEL[chosen]}` : null,
     `Address: ${[order.delivery_name, order.delivery_address, order.delivery_area, order.delivery_city].filter(Boolean).join(', ')}`,
+    t.cc.website ? `Mobile: ${deliveryOf(t.context).phone?.replace(/^92(\d{3})/, '0$1 ')}` : null,
   ].filter(Boolean).join('\n');
   const pending: Pending = { kind: 'place', orderId, total: order.total, method: chosen, at: now() };
   const context = { ...t.context, pendingOrderId: orderId, confirm: pending };
@@ -1178,7 +1186,7 @@ async function sendCodConfirmed(t: Turn, orderId: string, res: { orderNumber: st
   const caption = `Order ${res.orderNumber} confirm ✅ COD par total Rs ${rupees(res.total)}. Jald deliver karenge, shukriya!`;
   if (url) {
     const sent = await sendDocument(t.ctx.phoneNumberId, t.ctx.customerWaId, url, `Order-${res.orderNumber}.pdf`, caption);
-    await record(t, 'document', `[order slip] ${res.orderNumber}`, sent.waMessageId);
+    await record(t, 'document', `[order slip] ${res.orderNumber}`, sent);
     await save(t, 'completed', {});
   } else {
     await say(t, `${caption}\n\n${res.slip}`, 'completed', {}); // one message, not two (M4)
@@ -1286,6 +1294,11 @@ async function dispatch(t: Turn, read: TurnRead): Promise<void> {
   const before = JSON.stringify(deliveryOf(t.context));
   const d = { ...deliveryOf(t.context) };
   for (const k of ['name', 'address', 'area', 'city', 'phone'] as const) if (read.delivery[k]?.trim()) d[k] = read.delivery[k]!.trim();
+  // Anyone can type any number on a website; one that is not a Pakistani mobile is asked for again.
+  if (t.cc.website && d.phone) {
+    const digits = phoneDigits(d.phone);
+    d.phone = isPakistaniMobile(digits) ? digits : null;
+  }
   const gaveDelivery = JSON.stringify(d) !== before;
   if (gaveDelivery) t.context = { ...t.context, delivery: d };
 
@@ -1552,7 +1565,7 @@ async function shopping(t: Turn, read: TurnRead): Promise<void> {
 async function proceedCheckout(t: Turn, lead?: string): Promise<void> {
   t.cart = await loadCart(t);
   if (!t.cart.length) return answerAndResume(t, lead ?? '');
-  if (missingDelivery(t.context).length) return say(t, join(lead, askDeliveryLine(t.context)), 'collecting_delivery', without(t.context, ['confirm']));
+  if (missingDelivery(t).length) return say(t, join(lead, askDeliveryLine(t)), 'collecting_delivery', without(t.context, ['confirm']));
   const d = deliveryOf(t.context);
   // Default to the customer's WhatsApp number (their real phone) if they didn't type one.
   const delivery: DeliveryInfo = { name: d.name!, address: d.address!, area: d.area!, city: d.city ?? null, phone: d.phone ?? t.ctx.customerWaId ?? null };

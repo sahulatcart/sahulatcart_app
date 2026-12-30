@@ -14,6 +14,12 @@ export const PLANS: Record<Plan, { label: string; conversations: number; trialDa
   pro: { label: 'Pro', conversations: 5000, trialDays: 0, trialMessages: 0 },
 };
 
+/**
+ * Website chats a shop gets each month, counted apart from the WhatsApp conversations above (the
+ * owner's decision, 2026-12-29). A chat is one visitor who wrote at least one message that month.
+ */
+export const WEBSITE_CHATS_PER_MONTH = 3000;
+
 export const SubscriptionStatus = ['trial', 'active', 'past_due', 'expired'] as const;
 export type SubscriptionStatus = (typeof SubscriptionStatus)[number];
 

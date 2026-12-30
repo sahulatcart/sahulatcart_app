@@ -11,6 +11,7 @@ import { startOfTodayKarachi } from '../lib/hours';
 import { cancelOrder, markCodCollected, rejectPayment, verifyPayment, type ActionResult, type Actor } from '../orchestrator/payment-service';
 import { signedScreenshotUrl } from '../whatsapp/media';
 import { sendText } from '../whatsapp/client';
+import { isWebVisitor } from '../web-chat/channel';
 import { parseCsv } from '../lib/csv';
 import { isTrustedImageUrl, MAX_IMAGE_BYTES, productImageUrl } from '../lib/images';
 import { parsePaisa } from '../lib/money';
@@ -226,13 +227,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     if (!text) return reply.code(400).send({ error: { code: 'BAD', message: 'text required' } });
     const convo = await db.from('conversations').select('whatsapp_number_id, merchant_id, window_expires_at, customers(wa_id)').eq('id', id).single();
     if (convo.data?.merchant_id !== mid) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'not found' } });
+    const waId = (convo.data?.customers as { wa_id?: string } | null)?.wa_id;
+    const website = !!waId && isWebVisitor(waId); // no WhatsApp number and no 24-hour window: it shows in the chat box
     // WhatsApp refuses free-form messages 24h after the buyer's last one — say so instead of failing silently.
-    if (convo.data.window_expires_at && new Date(convo.data.window_expires_at).getTime() <= Date.now()) {
+    if (!website && convo.data.window_expires_at && new Date(convo.data.window_expires_at).getTime() <= Date.now()) {
       return reply.code(409).send({ error: { code: 'WINDOW_CLOSED', message: 'The buyer last messaged over 24 hours ago, so WhatsApp blocks replies until they message again. Call them instead.' } });
     }
-    const waId = (convo.data?.customers as { wa_id?: string } | null)?.wa_id;
     const num = convo.data?.whatsapp_number_id ? await db.from('whatsapp_numbers').select('phone_number_id').eq('id', convo.data.whatsapp_number_id).single() : { data: null };
-    const phoneNumberId = num.data?.phone_number_id ?? (await db.from('whatsapp_numbers').select('phone_number_id').eq('merchant_id', mid).limit(1).maybeSingle()).data?.phone_number_id;
+    const phoneNumberId = website ? 'website' : num.data?.phone_number_id ?? (await db.from('whatsapp_numbers').select('phone_number_id').eq('merchant_id', mid).limit(1).maybeSingle()).data?.phone_number_id;
     if (!waId || !phoneNumberId) return reply.code(400).send({ error: { code: 'NO_CHANNEL', message: 'cannot reach customer' } });
     const sent = await sendText(phoneNumberId, waId, text);
     await db.from('messages').insert({ conversation_id: id, merchant_id: mid, direction: 'outbound', sender: 'agent', type: 'text', body: text, wa_message_id: sent.waMessageId, status: sent.waMessageId ? 'sent' : 'queued' });

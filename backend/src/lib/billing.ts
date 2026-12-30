@@ -62,8 +62,9 @@ export function botMode(m: { status?: string | null; settings?: { botEnabled?: b
 export const monthStart = (month = periodMonth()): string => new Date(`${month}-01T00:00:00+05:00`).toISOString();
 
 /** shortcut: counts chats touched this month (inbound or a merchant reply) via last_message_at; upgrade to a SQL count of distinct inbound conversation_ids when a shop nears its limit. */
-export async function conversationsThisMonth(db: SupabaseClient, merchantId: string): Promise<number> {
-  const { count } = await db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', merchantId).gte('last_message_at', monthStart());
+export async function conversationsThisMonth(db: SupabaseClient, merchantId: string, channel: 'whatsapp' | 'website' = 'whatsapp'): Promise<number> {
+  const q = db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', merchantId).gte('last_message_at', monthStart());
+  const { count } = await (channel === 'website' ? q.eq('channel', 'website') : q.neq('channel', 'website')); // each channel has its own allowance
   return count ?? 0;
 }
 

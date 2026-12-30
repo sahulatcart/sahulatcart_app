@@ -106,9 +106,10 @@ export class FakeDb {
   karachiToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
   rpcs: Record<string, (args: Row) => unknown> = {
-    // db/migrations/0011: one row per number per month, atomic increments, AI calls per day.
+    // db/migrations/0011 and 0024: one row per number per month, atomic increments, AI calls per day.
     bump_message_usage: ({ p_phone, p_month, p_outbound, p_inbound, p_llm }) => {
-      const num = this.rows('whatsapp_numbers').find((n) => n.phone_number_id === p_phone);
+      const web = p_phone.startsWith('web:') && this.rows('merchants').find((m) => m.id === p_phone.slice(4));
+      const num = web ? { merchant_id: web.id } : this.rows('whatsapp_numbers').find((n) => n.phone_number_id === p_phone);
       if (!num) return [];
       let row = this.rows('message_usage').find((u) => u.phone_number_id === p_phone && u.period_month === p_month && u.merchant_id === num.merchant_id);
       if (!row) row = this.add('message_usage', { merchant_id: num.merchant_id, phone_number_id: p_phone, period_month: p_month, outbound_count: 0, inbound_count: 0, llm_calls: 0, llm_calls_day: this.karachiToday });

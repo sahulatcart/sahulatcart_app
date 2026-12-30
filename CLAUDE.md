@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **55 files, 791 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **56 files, 815 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -347,6 +347,31 @@ works through the API. **Not yet proven against a real number.** Migration **002
   the select must name the column. There is no Personal mark yet.
 - The handshake and the test order need a phone that is **not** the shop number
   (`merchantPhoneIsShopNumber` on the status makes the page say so).
+
+### Website chat (since 2026-12-30; off for every shop)
+
+The same bot in a chat box on the merchant's own website: [site/widget.js](site/widget.js) (one script
+tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/routes.ts).
+- **A visitor is a customer whose `wa_id` is `web:<sha256 of their key>`.** The browser makes the key and
+  sends it in `x-visitor`; only the hash is stored, so what the portal shows cannot open a chat. Never
+  store, log or put the key in a URL. `isWebVisitor()` in [web-chat/channel.ts](backend/src/web-chat/channel.ts)
+  is the one test for the channel; inside a turn it is `cc.website`.
+- **Two switches, and anything missing means off:** `platform_settings` key `website_chat`
+  (`{ on, shops: [merchant id] }`, the founders') and `merchants.settings.websiteChat`
+  (`{ enabled, sites: ['shop.pk'] }`). The chat also needs `botEnabled` and a shop that is not suspended,
+  and answers only a page whose `Origin` is one of `sites` (www or not). The answer is cached for 30 s:
+  a route that changes either switch must call `forgetShops()`.
+- **`send()` in `whatsapp/client.ts` is where the channels part.** A website message is not sent
+  anywhere: the chat box reads `messages`. So whatever is more than text must be stored:
+  `SendResult.raw` has to reach the row (`record()` does it).
+- **Website rules in the orchestrator:** a Pakistani mobile number is one of the delivery details, cash
+  on delivery only, no STOP opt-out, no bank instructions. A reply of the owner's and an order update
+  need no WhatsApp number and no 24-hour window.
+- **Counted apart from WhatsApp:** `conversations.channel` (migration **0024**, apply before deploying),
+  `WEBSITE_CHATS_PER_MONTH` in `shared/src/plans.ts`, the other limits in `LIMITS` in `routes.ts`. AI calls
+  are counted under the number `web:<merchant id>`; it never adds to `outbound_count`, so the WhatsApp
+  meter and the trial are not touched.
+- These routes set CORS headers themselves. They are the one exception to "no CORS".
 
 ### Templates and the 24-hour cost rule (M4, since 2026-10-13)
 
@@ -828,7 +853,8 @@ Rules that are easy to break:
   - Fixture JSON for the `GET /api/v1/admin/*` routes, and `{ok:true}` for any write.
 
   Or skip login by putting a session straight into `localStorage` `sk_auth`.
-- The backend registers **no CORS** on purpose: nothing calls it from a browser on another origin.
+- The backend registers **no CORS** on purpose: nothing calls it from a browser on another origin,
+  except the website chat, which sets its own headers.
 - **Rate limits** (P6, since 2026-10-13, [lib/rate-limit.ts](backend/src/lib/rate-limit.ts)): signup
   and login 10/min per IP, WhatsApp connect 5/min, everything else 300/min per shop (per IP before
   login); the webhook and health routes are exempt. A 429 is `{ error: { code: 'RATE_LIMITED' } }`.

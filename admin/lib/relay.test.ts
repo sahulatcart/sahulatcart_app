@@ -60,6 +60,8 @@ describe('the portal relay to Supabase', () => {
     const receipt = await call('GET', '/storage/v1/object/sign/payment-screenshots/m1/o1/a.jpg?token=x.y.z');
     expect([receipt.status, receipt.headers.get('cache-control')]).toEqual([200, 'private, no-store']);
     expect(upstream.mock.calls[1][0].search).toBe('?token=x.y.z');
+    // The website chat's order receipts take the same way (backend/src/web-chat/channel.ts).
+    expect((await call('GET', '/storage/v1/object/sign/order-slips/m1/o1.pdf?token=x.y.z')).headers.get('cache-control')).toBe('private, no-store');
   });
 
   it.each(['text/html', 'image/svg+xml', 'application/xhtml+xml', ''])('never serves a file of type "%s" from the portal', async (type) => {

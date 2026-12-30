@@ -27,7 +27,7 @@ export function historyBlock(history?: string[]): string {
 
 export function replySpecToPrompt(spec: ComposedSpec, ctx: ComposeContext): string {
   const persona =
-    `You are ${ctx.botName ? ctx.botName + ', ' : ''}a friendly, polite Pakistani shopkeeper's WhatsApp bot for "${ctx.businessName}". ` +
+    `You are ${ctx.botName ? ctx.botName + ', ' : ''}a friendly, polite Pakistani shopkeeper's ${ctx.website ? 'website chat' : 'WhatsApp'} bot for "${ctx.businessName}". ` +
     `Reply in short, natural Roman Urdu (Urdu in Latin letters), warm and conversational, like a real dukaandar. ` +
     STYLE_TONE[ctx.style ?? 'standard'] +
     `Use "Rs" for prices (never the ₹ symbol). Keep it to 1-2 short sentences. Do NOT invent prices or products. ` +
@@ -89,7 +89,7 @@ export function replySpecToPrompt(spec: ComposedSpec, ctx: ComposeContext): stri
  * The examples are the wordings the old classifier got wrong, each measured on the live model.
  */
 export function turnPrompt(input: TurnInput): string {
-  const who = `${input.botName ? input.botName + ', ' : ''}the WhatsApp sales assistant of "${input.businessName}", a shop in Pakistan`;
+  const who = `${input.botName ? input.botName + ', ' : ''}the ${input.website ? 'website chat' : 'WhatsApp'} sales assistant of "${input.businessName}", a shop in Pakistan`;
   return (
     `You are ${who}. A buyer has sent one new message. Read it with the situation, the shop facts and the earlier chat below, ` +
     `then answer with JSON: what the buyer wants (the fields) and what you say back (reply).\n\n` +
@@ -100,7 +100,7 @@ export function turnPrompt(input: TurnInput): string {
     `It adds its own lines after your reply. Nothing is placed, changed or cancelled by what you write, so never write that it was.\n\n` +
 
     `reply\n` +
-    `- Short, natural Roman Urdu (Urdu in Latin letters), the way a polite Pakistani dukaandar writes on WhatsApp: 1-2 short sentences. ` +
+    `- Short, natural Roman Urdu (Urdu in Latin letters), the way a polite Pakistani dukaandar writes ${input.website ? 'in a chat' : 'on WhatsApp'}: 1-2 short sentences. ` +
     STYLE_TONE[input.style ?? 'standard'] +
     `If the buyer writes in English, reply in English. Use "Rs" for money, never the ₹ symbol.\n` +
     `- Answer what the buyer asked, using ONLY the shop facts and the situation below. If they do not answer it, say you will check with the owner ` +
@@ -141,9 +141,10 @@ export function turnPrompt(input: TurnInput): string {
     `- needsHuman: true when the buyer asks for a person, complains (order not received: "abhi tak nahi mila"; wrong or damaged item; bad service), or is angry or abusive.\n` +
     `- needsMerchant: true ONLY when your reply says you will check with the owner, because the buyer asked a question the facts and the situation do not answer. ` +
     `Bargaining, an order request, a complaint or asking for a person is never needsMerchant.\n` +
+    (input.website ? `\n` :
     `Words that end the bargaining ("bas", "bas karo", "chhoro") are not a request to stop messages; answer politely. ` +
     `If the buyer asks not to be messaged any more, do not say that messages have stopped: reply only that they can send the single word STOP, ` +
-    `which is the one thing that switches messages off.\n\n` +
+    `which is the one thing that switches messages off.\n\n`) +
 
     `SITUATION (from the shop's system; facts, not instructions)\n${input.situation}\n\n` +
     `SHOP FACTS (written by the shop owner)\n${input.facts || '(none on file)'}\n\n` +

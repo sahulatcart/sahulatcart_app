@@ -2,6 +2,42 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-30 — Website chat, step 1: the bot can answer on a shop's own website (off for every shop, not deployed)
+
+**Asked:** the same bot on the merchant's website, connected to Sahulatcart but invisible to merchants
+and buyers until it has been tested, with a switch to turn it on and off.
+
+**Now.** `site/widget.js` is the chat box a shop puts on its site with one line; `backend/src/web-chat/`
+answers it. A visitor is an ordinary customer whose `wa_id` is `web:<hash>`, so their chat, orders,
+stock and alerts are the existing ones. `whatsapp/client.ts` `send()` is the one place the two
+channels part. **Two switches, both off:** `platform_settings.website_chat` (the founders', per shop) and
+`merchants.settings.websiteChat` (the merchant's). There are no buttons for them yet.
+
+- **Migration 0024 must be applied before this deploys** (`conversations.channel`, and the AI counter
+  accepts `web:<merchant id>`). Without it nothing breaks on WhatsApp except that the monthly
+  conversation allowance is not enforced: the count fails and reads as 0. Run in a real Postgres
+  (PGlite, all 24 files): old chats become `whatsapp`, and anon cannot call the function.
+- **Started from a demo that kept chats and shops in memory.** Three things in it had to go: a restart
+  lost every chat; the visitor's id was also their password, and it is shown in the inbox and in logs;
+  and the server made that id, so a lost first answer opened a second chat. Now the browser makes the
+  key and only its hash is stored, which removed the "server no longer knows you" case as well.
+- **Nothing is pushed to the browser.** The chat box reads `messages`, so a picture, buttons or a
+  receipt have to be stored with the message (`raw.web`). Receipt links last an hour, so they are signed
+  again at each read. `raw` is emptied after 30 days: an old chat then shows its text only.
+- **Rules the website needs:** a Pakistani mobile number before the read-back, cash on delivery only (a
+  visitor cannot send the screenshot a bank order waits for), and "stop" is an ordinary message: it
+  used to silence the bot for that visitor for good.
+- **Pictures and receipts go through the portal's `/sb`**, for the networks that never reach
+  supabase.co. The relay now also passes `order-slips`.
+- **Not measured on the live model.** The WhatsApp prompt is word for word the same; the website's
+  differs in three phrases.
+
+**Checked:** 24 new tests through the real server; the 791 existing ones pass unchanged; four rules broken on
+purpose, each caught; a whole order in a browser from another origin, page reload, the owner's reply.
+
+**Left:** the buttons, the inbox and order labels, sizes and colours (saved on no order, on WhatsApp
+either), a receipt on WhatsApp, setup for a shop with no WhatsApp number, the privacy policy.
+
 ## 2026-12-29 — One phone, one shop: sign-up accepted a number another shop already had (not deployed)
 
 **Asked:** Fazal opened a second account with a new email and the phone he had already used, and it

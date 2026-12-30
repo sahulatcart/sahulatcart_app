@@ -21,6 +21,7 @@ import { catalogRoutes } from './routes/catalog';
 import { billingRoutes } from './routes/billing';
 import { analyticsRoutes } from './routes/analytics';
 import { platformShopRoutes } from './routes/platform-shops';
+import { webChatRoutes } from './web-chat/routes';
 
 /**
  * Builds the Fastify app. Route groups are registered here as phases land:
@@ -52,7 +53,8 @@ export async function buildServer(): Promise<FastifyInstance> {
     return reply.send(err);
   });
   // No CORS on purpose: nothing calls this API from a browser on another origin — the portal
-  // proxies same-origin (admin/app/api/[...path]) — so browsers keep their default block.
+  // proxies same-origin (admin/app/api/[...path]) — so browsers keep their default block. The one
+  // exception is the website chat, which sets its own headers for the shop's own website only.
 
   app.get('/', async () => ({ product: cfg.PRODUCT_NAME, status: 'running', version: '0.0.0' }));
   await app.register(healthRoutes);
@@ -70,6 +72,7 @@ export async function buildServer(): Promise<FastifyInstance> {
   await app.register(catalogRoutes); // P5: soft-delete a product (own auth hook)
   await app.register(billingRoutes); // P7: plan, usage, invoices, plan-change requests (own auth hook)
   await app.register(analyticsRoutes); // the Analytics page's report for a period (own auth hook)
+  await app.register(webChatRoutes); // the chat box on a shop's own website; off until both switches are on
   await app.register(platformShopRoutes); // U1: the founders' read-only look inside a shop (own platform-admin hook)
 
   return app;

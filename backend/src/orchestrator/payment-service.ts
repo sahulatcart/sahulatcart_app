@@ -4,6 +4,7 @@ import { loadConfig } from '../config';
 import { logger } from '../lib/logger';
 import { notify } from '../lib/notify';
 import { sendDocument, sendTemplate, sendText } from '../whatsapp/client';
+import { isWebVisitor } from '../web-chat/channel';
 import { approvedTemplate, type TemplateKind } from '../whatsapp/templates';
 import { signedSlipUrl } from './slip';
 import { orderSlipText } from './order-service';
@@ -56,12 +57,14 @@ async function buyerChannel(db: SupabaseClient, order: OrderRow): Promise<{ waId
     db.from('customers').select('wa_id').eq('id', order.customer_id).single(),
     order.conversation_id ? db.from('conversations').select('whatsapp_number_id, window_expires_at').eq('id', order.conversation_id).single() : null,
   ]);
+  const waId = cust.data?.wa_id as string | undefined;
+  if (waId && isWebVisitor(waId)) return { waId, phoneNumberId: 'website', windowOpen: true }; // it waits in the chat box
   const numberQuery = db.from('whatsapp_numbers').select('phone_number_id');
   const num = conv?.data?.whatsapp_number_id
     ? await numberQuery.eq('id', conv.data.whatsapp_number_id).maybeSingle()
     : await numberQuery.eq('merchant_id', order.merchant_id).limit(1).maybeSingle();
   return {
-    waId: cust.data?.wa_id as string | undefined,
+    waId,
     phoneNumberId: num.data?.phone_number_id as string | undefined,
     windowOpen: !conv?.data?.window_expires_at || new Date(conv.data.window_expires_at).getTime() > Date.now(),
   };

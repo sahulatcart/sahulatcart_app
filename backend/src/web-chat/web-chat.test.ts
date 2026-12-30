@@ -1,0 +1,286 @@
+// The website chat through the real server: HTTP in, replies and database rows out. The model is the
+// shared stand-in. The WhatsApp client is the real one, because the switch to the website is in it;
+// nothing here may reach the network.
+import type { FastifyInstance } from 'fastify';
+import { WEBSITE_CHATS_PER_MONTH } from '@app/shared';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { conversationsThisMonth } from '../lib/billing';
+import { bucketFor } from '../lib/rate-limit';
+import { turnPrompt } from '../llm/prompts';
+import { FakeDb } from '../test-support/fake-db';
+import { h, resetMocks, type Script } from '../test-support/flow-mocks';
+import type { WebMessage } from './channel';
+import { forgetShops, LIMITS } from './routes';
+
+const db = new FakeDb();
+vi.mock('../llm', async (orig) => (await import('../test-support/flow-mocks')).llm(await orig<typeof import('../llm')>()));
+vi.mock('../lib/supabase', () => ({
+  getServiceClient: () => db.client,
+  getAnonClient: () => ({ auth: { getUser: async () => ({ data: { user: { id: 'u-owner', email: 'owner@ali.pk', user_metadata: {} } }, error: null }) } }),
+}));
+
+const ALI = '11111111-1111-4111-8111-111111111111';
+const OTHER = '22222222-2222-4222-8222-222222222222';
+const SITE = 'https://www.ali.pk';
+const KEY = 'a'.repeat(64);
+const OWNER = { authorization: 'Bearer jwt.owner.sig' };
+const ADDRESS = { name: 'Ahmed', address: 'House 5', area: 'Johar Town', city: 'Lahore' };
+
+let app: FastifyInstance;
+let key: string;
+let after: string | undefined;
+let seq = 0;
+/** The fake database has its own clock, one second a row; "now" follows it. */
+const tick = () => { const at = db.add('clock', {}).created_at as string; vi.setSystemTime(new Date(at)); };
+
+const post = (payload: Record<string, unknown>, o: { shop?: string; origin?: string; key?: string; ip?: string } = {}) => {
+  tick();
+  return app.inject({ method: 'POST', url: `/api/v1/web-chat/${o.shop ?? ALI}/messages`, headers: { origin: o.origin ?? SITE, 'x-visitor': o.key ?? key, 'x-forwarded-for': o.ip ?? '203.0.113.5' }, payload: { id: `message-${++seq}`, ...payload } });
+};
+const read = (o: { shop?: string; origin?: string; key?: string } = {}) =>
+  app.inject({ method: 'GET', url: `/api/v1/web-chat/${o.shop ?? ALI}/messages`, headers: { origin: o.origin ?? SITE, 'x-visitor': o.key ?? key } });
+
+/** One visitor message; the last thing the shop said back. */
+async function say(text: string, script: Script = {}, extra: Record<string, unknown> = {}): Promise<WebMessage> {
+  h.next = script;
+  const r = await post({ text, ...(after ? { after } : {}), ...extra });
+  expect(r.statusCode).toBe(200);
+  const { messages } = r.json() as { messages: WebMessage[] };
+  after = messages.at(-1)!.at || after;
+  return messages.at(-1)!;
+}
+/** As far as the read-back, whose buttons place the order. */
+async function readBack(): Promise<WebMessage> {
+  await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' });
+  await say('theek hai', { kind: 'shopping', shop: 'order' });
+  return say('Ahmed, House 5, Johar Town Lahore, 0301-7654321', { kind: 'shopping', delivery: { ...ADDRESS, phone: '0301-7654321' } });
+}
+const shopRow = (id: string) => db.rows('merchants').find((m) => m.id === id)!;
+const founders = (value: unknown) => { db.rows('platform_settings')[0]!.value = value; forgetShops(); };
+
+beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-09-01T00:00:00Z') });
+  vi.stubGlobal('fetch', () => { throw new Error('nothing here may reach the network'); });
+  const { buildServer } = await import('../server');
+  app = await buildServer();
+  await app.ready();
+});
+afterAll(async () => { await app.close(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+beforeEach(() => {
+  db.reset();
+  resetMocks();
+  forgetShops();
+  key = KEY;
+  after = undefined;
+  for (const [id, name, site] of [[ALI, 'Ali Garments', 'ali.pk'], [OTHER, 'Other', 'https://other.pk/']] as const) {
+    db.add('merchants', { id, business_name: name, status: 'active', bot_persona: {}, settings: { defaultDeliveryCharge: 20000, upsellEnabled: false, websiteChat: { enabled: true, sites: [site] } }, negotiation_defaults: { maxDiscountPct: 20 } });
+  }
+  db.add('platform_settings', { key: 'website_chat', value: { on: true, shops: [ALI, OTHER] } });
+  db.add('merchant_users', { id: 'member-1', merchant_id: ALI, auth_user_id: 'u-owner', role: 'owner', is_active: true, email: 'owner@ali.pk' });
+  // A bank account and an uploaded photo: neither may show up as it does on WhatsApp.
+  db.add('bank_accounts', { merchant_id: ALI, bank_name: 'Meezan Bank', account_title: 'Ali', account_number: '0101-555', is_default: true, is_active: true });
+  db.add('products', { id: 'polo', merchant_id: ALI, name: 'Polo Shirt', price: 250000, cost: null, negotiable: true, max_discount_pct: null, min_price: null, stock: 5, track_stock: true, is_active: true, description: null, attributes: {}, images: ['ali/polo/a.jpg'] });
+  db.storage = { from: (bucket: string) => ({
+    upload: async () => ({ error: null }),
+    createSignedUrl: async (file: string) => ({ data: { signedUrl: `https://supabase.test.invalid/storage/v1/object/sign/${bucket}/${file}?token=t` } }),
+    remove: async () => ({ data: [], error: null }),
+  }) } as unknown as typeof db.storage;
+});
+
+describe('who may use it', () => {
+  const icon = (id: string = ALI, origin: string | undefined = SITE) => app.inject({ method: 'GET', url: `/api/v1/web-chat/${id}`, headers: origin ? { origin } : {} });
+
+  it('answers on the website the shop entered, with or without www, and nowhere else', async () => {
+    for (const origin of [SITE, 'https://ali.pk']) {
+      const r = await icon(ALI, origin);
+      expect([r.statusCode, r.json(), r.headers['access-control-allow-origin']]).toEqual([200, { name: 'Ali Garments' }, origin]);
+    }
+    for (const origin of ['https://copycat.pk', 'https://ali.pk.copycat.pk', 'null', '']) expect((await icon(ALI, origin)).statusCode).toBe(403);
+    expect((await icon('constructor')).statusCode).toBe(403);
+  });
+
+  it.each([
+    ['the founders switched it off for everyone', () => founders({ on: false, shops: [ALI] })],
+    ['the founders have not opened it for this shop', () => founders({ on: true, shops: [OTHER] })],
+    ['the setting is missing', () => { db.rows('platform_settings').length = 0; }],
+    ['the merchant switched it off', () => { shopRow(ALI).settings.websiteChat.enabled = false; }],
+    ['the merchant never switched it on', () => { delete shopRow(ALI).settings.websiteChat; }],
+    ['the bot is off', () => { shopRow(ALI).settings.botEnabled = false; }],
+    ['the shop is suspended', () => { shopRow(ALI).status = 'suspended'; }],
+  ])('there is no chat when %s', async (_why, change) => {
+    change();
+    forgetShops();
+    expect((await icon()).statusCode).toBe(403);
+    expect((await post({ text: 'salam' })).statusCode).toBe(403);
+    expect(db.rows('customers')).toHaveLength(0);
+  });
+});
+
+describe('an order from the website', () => {
+  it('asks for a real mobile number before anything can be confirmed, and takes cash on delivery only', async () => {
+    const quote = await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' });
+    expect(quote.text).toContain('2500');
+    expect(quote.image).toBe('https://appadmin-production-0a30.up.railway.app/sb/storage/v1/object/public/product-images/ali/polo/a.jpg');
+    expect((await say('theek hai', { kind: 'shopping', shop: 'order' })).text).toContain('mobile number');
+    expect((await say('Ahmed, House 5, Johar Town Lahore', { kind: 'shopping', delivery: ADDRESS })).text).toContain('0300 1234567');
+    expect((await say('12345', { kind: 'shopping', delivery: { phone: '12345' } })).text).toContain('0300 1234567');
+    expect(db.rows('orders')).toHaveLength(0);
+
+    const back = await say('0301-7654321', { kind: 'shopping', delivery: { phone: '0301-7654321' } });
+    expect(back.text).toContain('Mobile: 0301 7654321');
+    expect(back.text).toContain('Payment: Cash on Delivery');
+    expect(back.text).not.toContain('[Confirm'); // the list of buttons is for the inbox, not for the visitor
+    expect(back.buttons!.map((b) => b.title)).toEqual(['Confirm', 'Change karo']);
+    expect(db.rows('orders')[0]!.status).toBe('draft');
+
+    const done = await say('Confirm', {}, { buttonId: back.buttons![0]!.id });
+    expect(done.text).toContain('confirm');
+    expect(done.file).toEqual({ name: 'Order-SC-1001.pdf', url: expect.stringMatching(/^https:\/\/appadmin-production-0a30\.up\.railway\.app\/sb\/storage\/v1\/object\/sign\/order-slips\/11111111-.+\.pdf\?token=t$/) });
+    expect(db.rows('orders')[0]).toMatchObject({ status: 'confirmed', payment_method: 'cod', delivery_phone: '923017654321', total: 270000 });
+    expect(db.rows('products')[0]!.stock).toBe(4);
+    expect(db.rows('conversations')[0]).toMatchObject({ channel: 'website', merchant_id: ALI });
+  });
+
+  it('uses no WhatsApp message, but its AI calls are counted', async () => {
+    await readBack();
+    expect(db.rows('message_usage')).toHaveLength(1);
+    expect(db.rows('message_usage')[0]).toMatchObject({ merchant_id: ALI, phone_number_id: `web:${ALI}`, outbound_count: 0, inbound_count: 0 });
+    expect(db.rows('message_usage')[0]!.llm_calls).toBeGreaterThan(0);
+    expect(await conversationsThisMonth(db.client, ALI)).toBe(0);
+    expect(await conversationsThisMonth(db.client, ALI, 'website')).toBe(1);
+  });
+
+  it('hands the chat to the owner when the shop does not take cash on delivery', async () => {
+    shopRow(ALI).settings.codEnabled = false;
+    await readBack();
+    expect(db.rows('conversations')[0]!.status).toBe('human_takeover');
+    expect(db.rows('notifications').at(-1)!.body).toContain('cash on delivery only');
+  });
+
+  it('"stop" does not silence the bot for good', async () => {
+    await say('stop', { kind: 'other', reply: 'Theek hai.' });
+    expect(db.rows('customers')[0]!.wa_opt_in_status).toBeUndefined();
+    expect((await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' })).text).toContain('2500');
+  });
+
+  it('the visitor sees the owner’s replies and what happens to the order', async () => {
+    const back = await readBack();
+    await say('Confirm', {}, { buttonId: back.buttons![0]!.id });
+    const chat = db.rows('conversations')[0]!;
+    const owner = (method: 'POST', url: string, payload: Record<string, unknown> = {}) => { tick(); return app.inject({ method, url: `/api/v1/admin${url}`, headers: OWNER, payload }); };
+
+    chat.window_expires_at = '2026-08-01T00:00:00Z'; // WhatsApp's 24-hour rule is not the website's
+    expect((await owner('POST', `/conversations/${chat.id}/takeover`)).statusCode).toBe(200);
+    expect((await owner('POST', `/conversations/${chat.id}/send`, { text: 'Main malik baat kar raha hoon' })).json()).toEqual({ ok: true, delivered: true });
+    const seen = (await read()).json() as { messages: WebMessage[]; live: boolean };
+    expect(seen.live).toBe(true);
+    expect(seen.messages.at(-1)).toMatchObject({ from: 'shop', text: 'Main malik baat kar raha hoon' });
+
+    const id = db.rows('orders')[0]!.id;
+    await owner('POST', `/orders/${id}/preparing`);
+    expect((await owner('POST', `/orders/${id}/dispatched`, { courier: 'TCS' })).statusCode).toBe(200);
+    expect(((await read()).json() as { messages: WebMessage[] }).messages.at(-1)!.text).toContain('SC-1001');
+    expect(db.rows('orders')[0]!.pending_buyer_notice ?? null).toBeNull();
+  });
+});
+
+describe('one visitor, one chat', () => {
+  const salam: Script = { kind: 'greeting', reply: 'Walaikum salam!' };
+
+  it('keeps only a hash of the key, and shows a chat to nobody else', async () => {
+    await say('salam', salam);
+    expect(JSON.stringify([db.rows('customers'), db.rows('messages')])).not.toContain(KEY);
+    expect((await read()).json().messages).toHaveLength(2);
+    expect((await read({ key: 'b'.repeat(64) })).json().messages).toEqual([]);
+    expect((await read({ shop: OTHER, origin: 'https://other.pk' })).json().messages).toEqual([]);
+    // Knowing the id the portal shows is not enough: it is not a key.
+    expect((await read({ key: String(db.rows('customers')[0]!.wa_id) })).statusCode).toBe(400);
+  });
+
+  it('gives back only what is newer than the last message it was told about', async () => {
+    await say('salam', salam);
+    await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' });
+    const all = (await read()).json().messages as WebMessage[];
+    const r = await app.inject({ method: 'GET', url: `/api/v1/web-chat/${ALI}/messages?after=${encodeURIComponent(all[1]!.at)}`, headers: { origin: SITE, 'x-visitor': key } });
+    expect(r.json().messages).toEqual(all.slice(2));
+  });
+
+  it('handles a message once when the chat box sends it again', async () => {
+    h.next = salam;
+    const first = await post({ id: 'same-message', text: 'salam' });
+    const again = await post({ id: 'same-message', text: 'salam' });
+    expect(again.json().messages).toEqual(first.json().messages);
+    expect(h.reads).toBe(1);
+  });
+
+  it('answers a message whose first try died before the reply', async () => {
+    await say('salam', salam);
+    db.add('messages', { conversation_id: db.rows('conversations')[0]!.id, merchant_id: ALI, direction: 'inbound', sender: 'customer', type: 'text', body: 'polo kitne ki hai', wa_message_id: `web:${db.rows('conversations')[0]!.id}:cut-off-1` });
+    h.next = { kind: 'shopping', shop: 'price', productQuery: 'polo' };
+    const r = await post({ id: 'cut-off-1', text: 'polo kitne ki hai' });
+    expect(r.json().messages.at(-1).text).toContain('2500');
+    expect(db.rows('messages').filter((m) => m.body === 'polo kitne ki hai')).toHaveLength(1);
+  });
+
+  it('refuses a message that is not one', async () => {
+    for (const payload of [{ text: '' }, { text: 'x'.repeat(1001) }, { text: 'hi', id: 'a:b:c:d:e' }, { text: 'hi', after: 'yesterday' }]) expect((await post(payload)).statusCode).toBe(400);
+    expect((await post({ text: 'hi' }, { key: 'short' })).statusCode).toBe(400);
+  });
+});
+
+describe('limits', () => {
+  const chatter: Script = { kind: 'other', reply: 'Ji.' };
+  const old = (n: number, row: Record<string, unknown>) => { for (let i = 0; i < n; i++) db.add('messages', { conversation_id: db.rows('conversations')[0]!.id, merchant_id: ALI, type: 'text', body: '…', ...row }); };
+
+  it('asks a visitor who writes too fast to slow down, with no AI call', async () => {
+    await say('salam', chatter);
+    old(LIMITS.messagesPerMinute, { direction: 'inbound', sender: 'customer' });
+    h.reads = 0;
+    expect((await say('jaldi', chatter)).text).toContain('Thoda ruk kar');
+    expect(h.reads).toBe(0);
+    expect(db.rows('messages').some((m) => m.body === 'jaldi')).toBe(false);
+  });
+
+  it('gives the chat to the owner after the day’s answers', async () => {
+    await say('salam', chatter);
+    old(LIMITS.answersPerDay, { direction: 'outbound', sender: 'bot' });
+    h.reads = 0;
+    expect((await say('aur?', chatter)).text).toContain('malik');
+    expect(h.reads).toBe(0);
+    expect(db.rows('conversations')[0]).toMatchObject({ status: 'human_takeover', context: { resume_state: 'browsing' } });
+    expect(db.rows('notifications').at(-1)).toMatchObject({ type: 'takeover_request' });
+  });
+
+  it('starts no new chat once the month’s chats are used, and never cuts off an open one', async () => {
+    await say('salam', chatter);
+    for (let i = 2; i < WEBSITE_CHATS_PER_MONTH; i++) db.add('conversations', { merchant_id: ALI, channel: 'website', last_message_at: new Date().toISOString() });
+    key = 'c'.repeat(64);
+    after = undefined;
+    expect((await say('salam', chatter)).text).toBe('Ji.'); // the last one of the month
+    expect(db.rows('notifications').at(-1)!.title).toBe('Website chats used up for this month');
+    expect((await post({ text: 'salam' }, { key: 'd'.repeat(64) })).json().messages[0].text).toContain('Maazrat');
+    key = KEY;
+    after = undefined;
+    expect((await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' })).text).toContain('2500');
+  });
+
+  it('one internet address cannot open chats without end', async () => {
+    h.next = chatter;
+    const from = (n: number) => post({ text: 'salam' }, { key: n.toString(16).padStart(64, '0'), ip: '203.0.113.99' });
+    for (let n = 1; n <= LIMITS.newChatsPerHour; n++) await from(n);
+    expect(db.rows('conversations')).toHaveLength(LIMITS.newChatsPerHour);
+    expect((await from(500)).json().messages[0].text).toContain('Maazrat');
+    expect(db.rows('conversations')).toHaveLength(LIMITS.newChatsPerHour);
+  });
+
+  it('visitors do not share the portal’s request limit', () => {
+    expect(bucketFor('/api/v1/web-chat/:shop/messages')).toBe('webchat');
+  });
+});
+
+it('the AI is not told about WhatsApp or STOP in a website chat', () => {
+  const input = { text: 'hi', businessName: 'Ali', facts: '', situation: '' };
+  expect(turnPrompt({ ...input, website: true })).not.toMatch(/WhatsApp|STOP/);
+  expect(turnPrompt(input)).toMatch(/on WhatsApp: 1-2 short[^]*single word STOP/);
+});
