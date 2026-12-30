@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Copy, ExternalLink, Globe, Lock, Save } from 'lucide-react';
+import { Copy, ExternalLink, Globe, Lock, OctagonPause, Save } from 'lucide-react';
 import { api, apiError, apiJson } from '../lib/api';
 import { useSiteUrl } from './AuthLayout';
 import { ConfirmDialog } from './Dialog';
@@ -9,16 +9,16 @@ import { useToast } from './Toast';
 
 /**
  * The bot on the merchant's own website (backend/src/web-chat). Two switches: the founders open it for
- * a shop (WebsiteBotShop, and WebsiteBotAll for every shop at once), and only then does the merchant's
- * own switch (WebsiteBotRow) work. Until then the merchant sees it blurred, with whom to contact.
+ * a shop (WebsiteBotShops in Access, WebsiteBotShop on the shop's page), and only then does the
+ * merchant's own switch (WebsiteBotRow) work. Until then the merchant sees it blurred, with whom to contact.
  */
 
 const PRODUCT_NAME = process.env.NEXT_PUBLIC_PRODUCT_NAME || 'Sahulatcart';
 
-function Switch({ label, checked, onChange, locked = false }: { label: string; checked: boolean; onChange?: (on: boolean) => void; locked?: boolean }) {
+function Switch({ label, checked, onChange, locked = false, busy = false }: { label: string; checked: boolean; onChange?: (on: boolean) => void; locked?: boolean; busy?: boolean }) {
   return (
     <label className={`switch${locked ? ' locked' : ''}`}>
-      <input type="checkbox" aria-label={label} checked={checked} disabled={locked} onChange={(e) => onChange?.(e.target.checked)} />
+      <input type="checkbox" aria-label={label} checked={checked} disabled={locked || busy} onChange={(e) => onChange?.(e.target.checked)} />
       <span className="track" />
     </label>
   );
@@ -102,15 +102,24 @@ export function WebsiteBotRow({ open, shopId, saved, botOn, codOn, onSaved }: {
 
 export interface ShopWebsiteBot { on: boolean; open: boolean; chatsThisMonth: number; limit: number }
 
-/** The founders' switch for one shop, on its page in the console. */
-export function WebsiteBotShop({ shopId, bot, own, onSaved }: { shopId: string; bot: ShopWebsiteBot; own: WebsiteChat | undefined; onSaved: (open: boolean) => void }) {
+/** Open or close one shop. The page changes at once, back if the server says no; `busy` is the shop being saved. */
+function useOpenShop(onSaved: (shopId: string, open: boolean) => void): { busy: string | null; set: (shopId: string, name: string, open: boolean) => Promise<void> } {
   const toast = useToast();
-  async function set(open: boolean) {
-    onSaved(open);
-    const r = await api(`/api/v1/platform/merchants/${shopId}/website-bot`, { method: 'PUT', body: JSON.stringify({ open }) });
-    if (!r.ok) { onSaved(!open); return toast(await apiError(r), 'error'); }
-    toast(open ? 'Opened: the owner now sees the on/off button' : 'Closed: the website bot no longer answers for this shop', 'success');
-  }
+  const [busy, setBusy] = useState<string | null>(null);
+  const set = async (shopId: string, name: string, open: boolean) => {
+    onSaved(shopId, open);
+    setBusy(shopId);
+    const r = await api(`/api/v1/platform/merchants/${shopId}/website-bot`, { method: 'PUT', body: JSON.stringify({ open }) }).catch(() => null);
+    setBusy(null);
+    if (!r?.ok) { onSaved(shopId, !open); return toast(r ? await apiError(r) : 'No connection. Try again.', 'error'); }
+    toast(open ? `Opened: ${name} now has the on/off button in Settings` : `Closed: ${name} sees the blurred button again`, 'success');
+  };
+  return { busy, set };
+}
+
+/** The founders' switch for one shop, on its page in the console. */
+export function WebsiteBotShop({ shopId, name, bot, own, onSaved }: { shopId: string; name: string; bot: ShopWebsiteBot; own: WebsiteChat | undefined; onSaved: (open: boolean) => void }) {
+  const { busy, set } = useOpenShop((_id, open) => onSaved(open));
   return (
     <div className="card pad mt-2">
       <div className="setting-row">
@@ -119,46 +128,66 @@ export function WebsiteBotShop({ shopId, bot, own, onSaved }: { shopId: string; 
           <div className="d">{bot.open
             ? `Open. The owner sees the on/off button, and has it ${own?.enabled ? 'on' : 'off'}${own?.sites?.length ? ` for ${own.sites.join(', ')}` : ''}. ${bot.chatsThisMonth.toLocaleString('en-PK')} of ${bot.limit.toLocaleString('en-PK')} chats this month.`
             : `Closed. The owner sees a blurred button and “Contact ${PRODUCT_NAME} for website bot activation”.`}</div>
-          {!bot.on && <div className="d strong">It is off for every shop right now: <Link href="/platform/access" className="link">Access</Link>.</div>}
+          {!bot.on && <div className="d strong">It is stopped for every shop right now: <Link href="/platform/access" className="link">Access</Link>.</div>}
           {bot.on && bot.open && own?.enabled && <div className="d"><TestLink shopId={shopId} /></div>}
         </div>
-        <Switch label="Website bot open for this shop" checked={bot.open} onChange={set} />
+        <Switch label="Website bot open for this shop" checked={bot.open} busy={!!busy} onChange={(open) => void set(shopId, name, open)} />
       </div>
     </div>
   );
 }
 
-/** One switch for every shop, on the console's Access page. */
-export function WebsiteBotAll() {
+interface Shops { on: boolean; shops: { id: string; name: string; open: boolean }[] }
+
+/** Access in the console: which shops have the website bot, and one stop for all of them. */
+export function WebsiteBotShops() {
   const toast = useToast();
-  const [b, setB] = useState<{ on: boolean; shops: { id: string; name: string }[] } | null>(null);
+  const [b, setB] = useState<Shops | null>(null);
   const [asking, setAsking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const load = useCallback(() => apiJson<{ on: boolean; shops: { id: string; name: string }[] }>('/api/v1/platform/website-bot').then(setB).catch((e) => toast((e as Error).message, 'error')), [toast]);
+  const [saving, setSaving] = useState(false);
+  const load = useCallback(() => apiJson<Shops>('/api/v1/platform/website-bot').then(setB).catch((e) => toast((e as Error).message, 'error')), [toast]);
   useEffect(() => { load(); }, [load]);
-  async function set(on: boolean) {
-    setBusy(true);
+  const { busy, set } = useOpenShop((id, open) => setB((x) => x && { ...x, shops: x.shops.map((s) => (s.id === id ? { ...s, open } : s)) }));
+
+  async function setAll(on: boolean) {
+    setSaving(true);
     const r = await api('/api/v1/platform/website-bot', { method: 'PUT', body: JSON.stringify({ on }) });
-    setBusy(false);
+    setSaving(false);
     setAsking(false);
     if (!r.ok) return toast(await apiError(r), 'error');
     setB((x) => x && { ...x, on });
-    toast(on ? 'The website bot is on for the shops listed' : 'The website bot is off for every shop', 'success');
+    toast(on ? 'The website bot works again for the shops you opened' : 'The website bot is stopped for every shop', 'success');
   }
+
   return (
-    <div className="card pad mt-3">
-      {!b ? <div className="skeleton" style={{ height: 60 }} /> : (
-        <div className="setting-row">
-          <div>
-            <h2 className="m0"><Globe size={18} aria-hidden /> Website bot</h2>
-            <div className="d">{b.on ? 'Works for the shops you opened it for.' : 'Off for every shop, whatever their own switch says.'} Open or close a shop on its own page.</div>
-            <div className="d mt-1">{b.shops.length === 0 ? 'Not open for any shop yet.' : <>Open for: {b.shops.map((s, i) => <span key={s.id}>{i > 0 && ', '}<Link href={`/platform/shops/${s.id}`} className="link">{s.name}</Link></span>)}</>}</div>
-          </div>
-          <Switch label="Website bot, all shops" checked={b.on} onChange={(on) => (on ? void set(true) : setAsking(true))} />
-        </div>
+    <div className="card mt-3">
+      <div className="card-head"><div>
+        <h2><Globe size={18} aria-hidden /> Website bot</h2>
+        <div className="desc">Turn on the shops that may use it. They get a working on/off button in their Settings; every other shop sees it blurred.</div>
+      </div></div>
+      {!b ? <div className="skeleton" style={{ height: 80, margin: 16 }} /> : (
+        <>
+          {!b.on && (
+            <div className="pad">
+              <div className="status-strip warning" style={{ marginBottom: 0 }}>
+                <span className="selling warning"><OctagonPause aria-hidden /><span><span className="t">Stopped for every shop</span><span className="r block">No website bot answers, whatever is turned on below.</span></span></span>
+                <button type="button" className="btn sm" disabled={saving} onClick={() => void setAll(true)}>{saving ? 'Starting…' : 'Start it again'}</button>
+              </div>
+            </div>
+          )}
+          <ul className="switch-list">
+            {b.shops.map((s) => (
+              <li key={s.id} className="setting-row">
+                <Link href={`/platform/shops/${s.id}`} className="link">{s.name}</Link>
+                <Switch label={`Website bot for ${s.name}`} checked={s.open} busy={busy === s.id} onChange={(open) => void set(s.id, s.name, open)} />
+              </li>
+            ))}
+          </ul>
+          {b.on && b.shops.some((s) => s.open) && <div className="card-foot"><button type="button" className="btn sm danger-ghost" onClick={() => setAsking(true)}><OctagonPause aria-hidden /> Stop it for every shop…</button></div>}
+        </>
       )}
-      <ConfirmDialog open={asking} onClose={() => setAsking(false)} onConfirm={() => void set(false)} busy={busy} danger title="Turn the website bot off for every shop?" confirmLabel={busy ? 'Turning off…' : 'Turn it off'}>
-        <p className="m0">It stops answering for every shop on the list, and their owners see the locked button. WhatsApp is not affected, and the list is kept.</p>
+      <ConfirmDialog open={asking} onClose={() => setAsking(false)} onConfirm={() => void setAll(false)} busy={saving} danger title="Stop the website bot for every shop?" confirmLabel={saving ? 'Stopping…' : 'Stop it'}>
+        <p className="m0">It stops answering at once, and every owner sees the blurred button. WhatsApp is not affected. Your choice of shops is kept, so you can start it again here.</p>
       </ConfirmDialog>
     </div>
   );

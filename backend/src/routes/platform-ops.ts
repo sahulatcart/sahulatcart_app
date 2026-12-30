@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { getServiceClient } from '../lib/supabase';
 import { forgetLogins, requirePlatformAdmin } from '../lib/auth';
 import { _resetSignupGateCache, signupGate } from '../lib/signup';
-import { saveWebsiteAccess, websiteAccess } from '../web-chat/access';
+import { changeWebsiteAccess, websiteAccess } from '../web-chat/access';
 
 /**
  * /api/v1/platform/* — the founders' panel beyond the shop list (docs/launch/PLATFORM-PANEL-FAZAL.md).
@@ -150,11 +150,12 @@ export async function platformOpsRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ok: true, open: body.open, count: allowlist.length });
   });
 
-  // ── The website bot: which shops may use it, and one switch for all of them ──
+  // ── The website bot: which shops may use it, and one stop for all of them ──
+  /** Every shop, so that one is opened where the founders look for it: the list used to show only the open ones. */
   app.get('/api/v1/platform/website-bot', async (_req, reply) => {
-    const { on, shops, saved } = await websiteAccess(db);
-    const { data } = shops.length ? await db.from('merchants').select('id, business_name').in('id', shops) : { data: [] };
-    return reply.send({ on: on || !saved, shops: (data ?? []).map((m) => ({ id: m.id, name: m.business_name })) });
+    const [{ on, shops, saved }, all] = await Promise.all([websiteAccess(db), db.from('merchants').select('id, business_name').order('business_name')]);
+    if (all.error) return reply.code(500).send({ error: { code: 'DB', message: 'could not read the shops, try again' } });
+    return reply.send({ on: on || !saved, shops: all.data.map((m) => ({ id: m.id, name: m.business_name, open: shops.includes(m.id) })) });
   });
 
   /** Off silences the website bot of every shop at once; the list of shops is kept for when it is on again. */
@@ -162,7 +163,7 @@ export async function platformOpsRoutes(app: FastifyInstance): Promise<void> {
     const { on } = (req.body ?? {}) as { on?: unknown };
     if (typeof on !== 'boolean') return reply.code(400).send(bad('on must be true or false'));
     const by = req.platformCtx!.authUserId;
-    await saveWebsiteAccess(db, { on, shops: (await websiteAccess(db)).shops }, by);
+    await changeWebsiteAccess(db, by, (now) => ({ on, shops: now.shops }));
     await db.from('audit_log').insert({ merchant_id: null, actor: 'platform', user_id: by, action: on ? 'website_bot_on' : 'website_bot_off', entity: 'platform_settings', entity_id: null, diff: {} });
     return reply.send({ ok: true, on });
   });
@@ -174,10 +175,11 @@ export async function platformOpsRoutes(app: FastifyInstance): Promise<void> {
     const { data: m } = await db.from('merchants').select('id').eq('id', id).maybeSingle();
     if (!m) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'merchant not found' } });
     const by = req.platformCtx!.authUserId;
-    const now = await websiteAccess(db);
-    const others = now.shops.filter((s) => s !== id);
     // Opening the first shop ever also switches it on; after that only the switch above does.
-    await saveWebsiteAccess(db, { on: now.on || !now.saved, shops: open ? [...others, id] : others }, by);
+    await changeWebsiteAccess(db, by, (now) => {
+      const others = now.shops.filter((s) => s !== id);
+      return { on: now.on || !now.saved, shops: open ? [...others, id] : others };
+    });
     await db.from('audit_log').insert({ merchant_id: id, actor: 'platform', user_id: by, action: open ? 'website_bot_opened' : 'website_bot_closed', entity: 'merchant', entity_id: id, diff: {} });
     return reply.send({ ok: true, open });
   });

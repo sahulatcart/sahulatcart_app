@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **57 files, 822 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **57 files, 823 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -365,7 +365,8 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   `forgetShops()`.
 - **The buttons** are in [components/WebsiteBot.tsx](admin/components/WebsiteBot.tsx): the merchant's row in
   Settings (blurred, with "Contact Sahulatcart for website bot activation", until a founder opens the shop),
-  the founders' switch on a shop's page, and one for all shops in Access. The merchant's is saved only by
+  the founders' switch per shop in Access (every shop is listed) and on the shop's page, and one stop for all
+  shops. The founders' list changes only through `changeWebsiteAccess()`, one write at a time. The merchant's is saved only by
   `PUT /admin/website-bot`, which checks the founders' switch; `PATCH /admin/settings` refuses `websiteChat`.
 - **`send()` in `whatsapp/client.ts` is where the channels part.** A website message is not sent
   anywhere: the chat box reads `messages`. So whatever is more than text must be stored:

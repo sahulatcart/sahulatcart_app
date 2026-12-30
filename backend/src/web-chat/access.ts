@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { serialize } from '../lib/keyed-queue';
 
 /**
  * The founders' switch for the website chat, kept in `platform_settings` under one key: a switch for
@@ -15,10 +16,14 @@ export async function websiteAccess(db: SupabaseClient): Promise<WebsiteAccess> 
   return { on: v?.on === true, shops: Array.isArray(v?.shops) ? v.shops.filter((x): x is string => typeof x === 'string') : [], saved: !!data };
 }
 
-export async function saveWebsiteAccess(db: SupabaseClient, value: { on: boolean; shops: string[] }, by: string | null): Promise<void> {
-  const { error } = await db.from('platform_settings').upsert({ key: KEY, value, updated_at: new Date().toISOString(), updated_by: by }, { onConflict: 'key' });
-  if (error) throw new Error(`website chat switch not saved: ${error.message}`);
-  forgetShops();
+/** One change at a time: two shops opened in quick succession would otherwise each write a list without the other. */
+export async function changeWebsiteAccess(db: SupabaseClient, by: string | null, change: (now: WebsiteAccess) => { on: boolean; shops: string[] }): Promise<void> {
+  await serialize('website-access', async () => {
+    const value = change(await websiteAccess(db));
+    const { error } = await db.from('platform_settings').upsert({ key: KEY, value, updated_at: new Date().toISOString(), updated_by: by }, { onConflict: 'key' });
+    if (error) throw new Error(`website chat switch not saved: ${error.message}`);
+    forgetShops();
+  });
 }
 
 export const openFor = (a: WebsiteAccess, merchantId: string): boolean => a.on && a.shops.includes(merchantId);

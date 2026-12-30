@@ -9,8 +9,15 @@ with "Contact Sahulatcart for website bot activation" beside it.
 
 **Now.** Settings → Bot has a "Website bot" row. Locked: a blurred, disabled switch and that line, linked to
 the support page. Open: a working switch, the website address, the line to paste with a Copy button, and
-a link to the test page. In the console, each shop's page has the switch that opens it, and Access has one
-switch for every shop at once (asks first; the list of shops is kept). All four changes are in the audit log.
+a link to the test page. In the console, Access lists every shop with a switch each (the shop's own page
+has it too), and a separate "Stop it for every shop" that keeps the list. All four changes are in the audit log.
+
+- **The first version of Access misled at once.** It had one switch for all shops, "on" while no shop was
+  open. Uzair turned that on, went to the shop, and it was still locked: opening a shop was only on the
+  shop's page. A switch that reads "on" and does nothing alone is a wrong control, so the all-shops half is
+  now a stop button, shown only when there is something to stop.
+- **Two shops opened quickly could have lost one:** both writes read the same list. They go through
+  `serialize()` now, one at a time.
 
 - **The blur is only paint.** `PUT /admin/website-bot` refuses a shop that is not open (403
   `website_bot_locked`), and `PATCH /admin/settings` no longer accepts `websiteChat`, which would have
@@ -23,7 +30,7 @@ switch for every shop at once (asks first; the list of shops is kept). All four 
   to our own domain must not be able to point the chat at somebody else's.
 - **Every merchant sees the locked row as soon as this deploys**, so it also announces the feature.
 
-**Checked:** 7 new tests (822 backend in all), the portal's production build, both sides in a browser against
+**Checked:** 8 new tests (823 backend in all), the portal's production build, both sides in a browser against
 an in-memory backend, on a phone width and in dark mode. A shop page that crashed there was the made-up
 shop having no plan; `merchants.plan` is not null in the real database.
 

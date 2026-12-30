@@ -389,6 +389,8 @@ input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; m
 .switch.locked input + .track { opacity: 1; }
 .locked-note { display: flex; align-items: center; justify-content: flex-end; gap: 14px; font-size: 13px; color: var(--muted); }
 .locked-note svg { vertical-align: -2px; }
+.switch-list { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; }
+.switch-list li { padding: 12px 22px; border-top: 1px solid var(--border); }
 @media (pointer: coarse) { .switch input { inset: -10px; width: auto; height: auto; } } /* 44px touch target around a 24px toggle */
 
 /* Choice cards (e.g. bargaining style) — radio semantics, card looks */

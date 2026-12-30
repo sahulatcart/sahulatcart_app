@@ -215,7 +215,7 @@ export default function PlatformShop() {
         </div>
       </div>
 
-      <WebsiteBotShop shopId={m.id} bot={d.websiteBot} own={s.websiteChat} onSaved={(open) => setD((x) => x && { ...x, websiteBot: { ...x.websiteBot, open } })} />
+      <WebsiteBotShop shopId={m.id} name={m.business_name} bot={d.websiteBot} own={s.websiteChat} onSaved={(open) => setD((x) => x && { ...x, websiteBot: { ...x.websiteBot, open } })} />
 
       <div className="grid-2" style={{ marginTop: 16, alignItems: 'start', gap: 16 }}>
         <div className="card pad">

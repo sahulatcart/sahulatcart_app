@@ -99,10 +99,17 @@ describe('the founders’ switches', () => {
     expect(await icon('https://ali.pk')).toBe(403);
     // Opening another shop meanwhile must not switch everything back on.
     await open(OTHER);
-    expect((await call('founder', 'GET', '/platform/website-bot')).json()).toEqual({ on: false, shops: [{ id: ALI, name: 'Ali Garments' }, { id: OTHER, name: 'Other' }] });
+    expect((await call('founder', 'GET', '/platform/website-bot')).json()).toEqual({ on: false, shops: [{ id: ALI, name: 'Ali Garments', open: true }, { id: OTHER, name: 'Other', open: true }] });
     expect(await icon('https://ali.pk')).toBe(403);
     await call('founder', 'PUT', '/platform/website-bot', { on: true });
     expect(await icon('https://ali.pk')).toBe(200);
+  });
+
+  it('every shop is on the list, open or not, and two opened at the same moment both stay open', async () => {
+    const list = async () => (await call('founder', 'GET', '/platform/website-bot')).json().shops.map((s: { name: string; open: boolean }) => [s.name, s.open]);
+    expect(await list()).toEqual([['Ali Garments', false], ['Other', false]]);
+    await Promise.all([open(ALI), open(OTHER)]);
+    expect(await list()).toEqual([['Ali Garments', true], ['Other', true]]);
   });
 
   it('the shop’s page in the console shows both', async () => {
