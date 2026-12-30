@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **57 files, 823 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **57 files, 829 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -358,13 +358,23 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   is the one test for the channel; inside a turn it is `cc.website`.
 - **Two switches, and anything missing means off:** `platform_settings` key `website_chat`
   (`{ on, shops: [merchant id] }`, the founders') and `merchants.settings.websiteChat`
-  (`{ enabled, sites: ['shop.pk'] }`). The chat also needs `botEnabled` and a shop that is not suspended,
-  and answers only a page whose `Origin` is one of `sites` (www or not) or our own test page
+  (`{ enabled }`). The chat also needs `botEnabled`, a shop that is not suspended and one that has paid
+  (`isUnpaid()`), and answers only a page whose `Origin` is one of its websites (www or not) or our own test page
   ([site/chat-test.html](site/chat-test.html)`?shop=<id>`, unlinked and noindex). [web-chat/access.ts](backend/src/web-chat/access.ts)
   holds all of it; the answer is cached for 30 s, so a route that changes either switch must call
   `forgetShops()`.
+- **The plan never opens the bot; the founders' switch does** (the owner's decision, 2026-12-30). It is sold
+  as part of Pro, so a closed shop that is not on Pro reads "Upgrade to Pro", but a founder may open any
+  shop and a Pro shop stays closed until one does. Access marks an open shop that is not on Pro; changing a
+  plan does not close it.
+- **A shop's websites are rows of `website_sites`** (0024), at most `WEBSITES_PER_SHOP` (3). `host` is the
+  primary key, so the database refuses an address another shop has (409 `website_in_use`); social and
+  marketplace hosts are refused by name (`NOT_OWN_SITE`). `last_seen_at` is written by `markSeen()` when a
+  page there loads the chat box: "Working" in Settings means that, not that the address was typed. A new
+  address tells the founders (`website_added`). All of a shop's websites share one catalogue, one name and
+  the monthly chats.
 - **The buttons** are in [components/WebsiteBot.tsx](admin/components/WebsiteBot.tsx): the merchant's row in
-  Settings (blurred, with "Contact Sahulatcart for website bot activation", until a founder opens the shop),
+  Settings (blurred until a founder opens the shop; it reads `GET /admin/website-bot` itself),
   the founders' switch per shop in Access (every shop is listed) and on the shop's page, and one stop for all
   shops. The founders' list changes only through `changeWebsiteAccess()`, one write at a time. The merchant's is saved only by
   `PUT /admin/website-bot`, which checks the founders' switch; `PATCH /admin/settings` refuses `websiteChat`.
@@ -892,8 +902,8 @@ Rules that are easy to break:
   `/settings/notifications`, managers only, with a 30 s cooldown on the test. Push endpoints are
   allow-listed to the four real push services (`validPushEndpoint()`); the payload carries the row
   id so each alert gets its own lock-screen entry. Tests await the fan-out with `flushNotifications()`.
-- **Founders are told only through `notifyPlatform()`** (U2, since 2026-10-14, same file): four
-  kinds (`invoice_claimed`, `plan_requested`, `whatsapp_attention`, `job_failed`), a row in
+- **Founders are told only through `notifyPlatform()`** (U2, since 2026-10-14, same file): five
+  kinds (`invoice_claimed`, `plan_requested`, `whatsapp_attention`, `job_failed`, `website_added`), a row in
   `platform_notifications` plus an email to every active platform admin under the digest key
   `'platform'`; never push, never a merchant's inbox. A missing table (0020 not applied) is a
   warning, never a failure for the caller. `job_failed` is suppressed to once per job per hour.

@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { getServiceClient } from '../lib/supabase';
 import { forgetLogins, requirePlatformAdmin } from '../lib/auth';
 import { _resetSignupGateCache, signupGate } from '../lib/signup';
+import { isUnpaid, type Subscription } from '../lib/billing';
 import { changeWebsiteAccess, websiteAccess } from '../web-chat/access';
 
 /**
@@ -151,11 +152,19 @@ export async function platformOpsRoutes(app: FastifyInstance): Promise<void> {
   });
 
   // ── The website bot: which shops may use it, and one stop for all of them ──
-  /** Every shop, so that one is opened where the founders look for it: the list used to show only the open ones. */
+  /** Every shop, with what decides whether to open it: its plan, whether it has paid, and where the bot runs. The founders' switch beats the plan both ways. */
   app.get('/api/v1/platform/website-bot', async (_req, reply) => {
-    const [{ on, shops, saved }, all] = await Promise.all([websiteAccess(db), db.from('merchants').select('id, business_name').order('business_name')]);
-    if (all.error) return reply.code(500).send({ error: { code: 'DB', message: 'could not read the shops, try again' } });
-    return reply.send({ on: on || !saved, shops: all.data.map((m) => ({ id: m.id, name: m.business_name, open: shops.includes(m.id) })) });
+    const [{ on, shops, saved }, all, subs, sites] = await Promise.all([
+      websiteAccess(db),
+      db.from('merchants').select('id, business_name, plan').order('business_name'),
+      db.from('subscriptions').select('merchant_id, plan, status'),
+      db.from('website_sites').select('host, merchant_id, last_seen_at').order('created_at', { ascending: true }),
+    ]);
+    if (all.error || subs.error || sites.error) return reply.code(500).send({ error: { code: 'DB', message: 'could not read the shops, try again' } });
+    return reply.send({ on: on || !saved, shops: all.data.map((m) => {
+      const sub = (subs.data as (Pick<Subscription, 'plan' | 'status'> & { merchant_id: string })[]).find((s) => s.merchant_id === m.id) ?? null;
+      return { id: m.id, name: m.business_name, open: shops.includes(m.id), plan: sub?.plan ?? m.plan, unpaid: isUnpaid(sub), sites: sites.data.filter((s) => s.merchant_id === m.id).map((s) => ({ host: s.host, seenAt: s.last_seen_at })) };
+    }) });
   });
 
   /** Off silences the website bot of every shop at once; the list of shops is kept for when it is on again. */

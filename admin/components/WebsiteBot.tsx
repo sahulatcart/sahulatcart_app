@@ -1,8 +1,10 @@
 'use client';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { Copy, ExternalLink, Globe, Lock, OctagonPause, Save, Send } from 'lucide-react';
+import { Copy, ExternalLink, Globe, Lock, OctagonPause, Plus, Send, Trash2 } from 'lucide-react';
 import { api, apiError, apiJson } from '../lib/api';
+import { ago } from '../lib/format';
+import { humanize, Pill } from './AppShell';
 import { useSiteUrl } from './AuthLayout';
 import { ConfirmDialog } from './Dialog';
 import { useToast } from './Toast';
@@ -10,7 +12,8 @@ import { useToast } from './Toast';
 /**
  * The bot on the merchant's own website (backend/src/web-chat). Two switches: the founders open it for
  * a shop (WebsiteBotShops in Access, WebsiteBotShop on the shop's page), and only then does the
- * merchant's own switch (WebsiteBotRow) work. Until then the merchant sees it blurred, with whom to contact.
+ * merchant's own switch (WebsiteBotRow) work. Until then the merchant sees it blurred: "Upgrade to Pro", or
+ * on Pro already, whom to contact. The plan alone never opens it; the founders' switch decides.
  */
 
 const PRODUCT_NAME = process.env.NEXT_PUBLIC_PRODUCT_NAME || 'Sahulatcart';
@@ -73,7 +76,7 @@ const PLACES: { id: string; name: string; open?: { label: string; href: (site: s
   },
 ];
 
-/** Pick the kind of website, get the line and the steps for it. The choice is not saved: it is only needed once. */
+/** Pick what this website is made with, get the line and the steps for it. The choice is not saved: it is only needed once. */
 function PasteGuide({ line, site }: { line: string; site: string }) {
   const toast = useToast();
   const [picked, setPicked] = useState<string | null>(null);
@@ -81,7 +84,7 @@ function PasteGuide({ line, site }: { line: string; site: string }) {
   const message = `Please add this line to every page of ${site}, just above </body>:\n\n${line}\n\nIt adds our chat bot to the website.`;
   return (
     <div className="mt-2">
-      <div className="strong" id="web-made-with">2. What is your website made with?</div>
+      <div className="strong" id="web-made-with">2. What is {site} made with?</div>
       <div className="row mt-1" role="group" aria-labelledby="web-made-with">
         {PLACES.map((p) => <button key={p.id} type="button" className="chip" aria-pressed={picked === p.id} onClick={() => setPicked(p.id)}>{p.name}</button>)}
       </div>
@@ -102,78 +105,133 @@ function PasteGuide({ line, site }: { line: string; site: string }) {
         </div>
       )}
       <div className="strong mt-2">3. See it on your website</div>
-      <div className="help">Open <a className="link" href={`https://${site}`} target="_blank" rel="noreferrer">{site}</a> and refresh the page. The chat icon is in the bottom corner. You paste the line only once: this switch turns the bot on and off.</div>
+      <div className="help">Open <a className="link" href={`https://${site}`} target="_blank" rel="noreferrer">{site}</a> and look for the chat icon in the bottom corner. Then come back here: it says “Working” above. You paste the line only once; the switch turns the bot on and off.</div>
     </div>
   );
 }
 
-export interface WebsiteChat { enabled?: boolean; sites?: string[] }
+interface Site { host: string; seenAt: string | null }
+interface Mine { shopId: string; open: boolean; plan: string; unpaid: boolean; enabled: boolean; sites: Site[]; maxSites: number }
+
+/** "Working" once a page there has loaded the chat box. A week of silence may mean the line is gone, so the date is shown instead. */
+function Seen({ at }: { at: string | null }) {
+  const fresh = !!at && Date.now() - Date.parse(at) < 7 * 86_400_000;
+  return <Pill kind={fresh ? 'success' : 'neutral'}>{fresh ? `Working, seen ${ago(at)}` : at ? `Last seen ${ago(at)}` : 'Not seen yet'}</Pill>;
+}
 
 /** The merchant's row in Settings → Bot. */
-export function WebsiteBotRow({ open, shopId, saved, botOn, codOn, onSaved }: {
-  open: boolean; shopId: string; saved: WebsiteChat | undefined; botOn: boolean; codOn: boolean; onSaved: (c: WebsiteChat) => void;
-}) {
+export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean }) {
   const toast = useToast();
   const siteUrl = useSiteUrl();
-  const on = open && saved?.enabled === true;
-  const savedSite = saved?.sites?.[0] ?? '';
-  const [site, setSite] = useState(savedSite);
-  const [busy, setBusy] = useState(false);
+  const [b, setB] = useState<Mine | null>(null);
+  const [site, setSite] = useState('');
   const [justOn, setJustOn] = useState(false); // the address box takes the cursor only when the merchant has just switched it on
+  const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
+
+  // Read again when the merchant comes back from their own website: it may have been seen for the first time.
+  useEffect(() => {
+    const load = () => apiJson<Mine>('/api/v1/admin/website-bot').then((x) => { if (!saving.current) setB(x); });
+    load().catch((e) => toast((e as Error).message, 'error'));
+    const back = () => { if (document.visibilityState === 'visible') load().catch(() => undefined); };
+    document.addEventListener('visibilitychange', back);
+    return () => document.removeEventListener('visibilitychange', back);
+  }, [toast]);
 
   /** The page changes at once; if the server says no, it changes back. */
-  async function save(next: { enabled: boolean; sites: string[] }, ok: string) {
-    const before = saved ?? {};
-    onSaved(next);
+  async function save(now: Mine, enabled: boolean, hosts: string[], ok: string, undo?: () => void): Promise<boolean> {
+    setB({ ...now, enabled, sites: now.sites.filter((s) => hosts.includes(s.host)) });
     setBusy(true);
-    const r = await api('/api/v1/admin/website-bot', { method: 'PUT', body: JSON.stringify(next) });
+    saving.current = true;
+    const r = await api('/api/v1/admin/website-bot', { method: 'PUT', body: JSON.stringify({ enabled, sites: hosts }) }).catch(() => null);
+    saving.current = false;
     setBusy(false);
-    if (!r.ok) { onSaved(before); return toast(await apiError(r), 'error'); }
-    const { websiteChat } = (await r.json()) as { websiteChat: { enabled: boolean; sites: string[] } };
-    onSaved(websiteChat);
-    setSite(websiteChat.sites[0] ?? '');
-    toast(ok, 'success');
+    if (!r?.ok) { setB(now); toast(r ? await apiError(r) : 'No connection. Try again.', 'error'); return false; }
+    setB((await r.json()) as Mine);
+    toast(ok, 'success', undo && { label: 'Undo', onClick: undo });
+    return true;
   }
 
-  if (!open) {
+  if (!b) return <div className="skeleton w-full" style={{ height: 44 }} />;
+
+  if (!b.open) {
     return (
       <div className="setting-row wrap-sm w-full">
         <div><div className="t">Website bot</div><div className="d">The same bot, answering visitors on your own website.</div></div>
         <div className="locked-note">
-          <span><Lock size={14} aria-hidden /> <a className="link" href={`${siteUrl}/support.html`} target="_blank" rel="noreferrer">Contact {PRODUCT_NAME}</a> for website bot activation</span>
-          <Switch label={`Website bot, locked. Contact ${PRODUCT_NAME} for activation`} checked={false} locked />
+          <span><Lock size={14} aria-hidden /> {b.plan === 'pro'
+            ? <><a className="link" href={`${siteUrl}/support.html`} target="_blank" rel="noreferrer">Contact {PRODUCT_NAME}</a> for website bot activation</>
+            : <><Link className="link" href="/billing">Upgrade to Pro</Link> to use the bot on your website</>}</span>
+          <Switch label={`Website bot, locked. ${b.plan === 'pro' ? `Contact ${PRODUCT_NAME} for activation` : 'Upgrade to Pro to use it'}`} checked={false} locked />
         </div>
       </div>
     );
   }
 
-  const line = `<script src="${siteUrl}/widget.js" data-shop="${shopId}" async></script>`;
+  const on = b.enabled;
+  const live = on && botOn && !b.unpaid;
+  const hosts = b.sites.map((s) => s.host);
+  const line = `<script src="${siteUrl}/widget.js" data-shop="${b.shopId}" async></script>`;
+  const todo = b.sites.find((s) => !s.seenAt)?.host;
+  const add = async () => { if (await save(b, true, [...hosts, site.trim()], 'Website added')) setSite(''); };
+  const remove = (host: string) => save(b, true, hosts.filter((h) => h !== host), `The bot no longer answers on ${host}`, () => void save({ ...b, sites: b.sites.filter((s) => s.host !== host) }, true, hosts, `${host} is back`));
   return (
     <div className="w-full">
       <div className="setting-row">
         <div>
-          <div className="t">Website bot <span className={`pill ${on && botOn ? 'success' : 'neutral'} ml-1`}><span className="dot" aria-hidden />{on ? (botOn ? 'On' : 'Waiting') : 'Off'}</span></div>
+          <div className="t">Website bot <span className={`pill ${live ? 'success' : 'neutral'} ml-1`}><span className="dot" aria-hidden />{live ? 'On' : on ? 'Waiting' : 'Off'}</span></div>
           <div className="d">{!on ? 'Turn it on to answer visitors on your own website.' : botOn ? 'Answers visitors on your website, with the same products, prices and stock.' : 'It starts once the WhatsApp bot above is active: both are one bot.'}</div>
         </div>
-        <Switch label="Website bot" checked={on} onChange={(v) => { setJustOn(v); void save({ enabled: v, sites: saved?.sites ?? [] }, v ? 'Website bot is on' : 'Website bot is off'); }} />
+        <Switch label="Website bot" checked={on} busy={busy} onChange={(v) => { setJustOn(v); void save(b, v, hosts, v ? 'Website bot is on' : 'Website bot is off'); }} />
       </div>
       {on && (
         <div className="mt-2">
+          {b.unpaid && <div className="form-error" role="alert"><span>Your invoice is not paid, so the chat is hidden on your website. It comes back when the invoice is paid: <Link className="link" href="/billing">Billing</Link>.</span></div>}
           {!codOn && <div className="form-error" role="alert"><span>Website orders are cash on delivery only, and yours is turned off. Until you turn it on, the bot hands those orders to you.</span></div>}
-          <form className="form-row" onSubmit={(e) => { e.preventDefault(); void save({ enabled: true, sites: site.trim() ? [site.trim()] : [] }, 'Website address saved'); }}>
-            <div className="field grow-sm"><label htmlFor="web-site"><span className="strong">1. Your website address</span></label><input id="web-site" inputMode="url" maxLength={200} placeholder="shop.pk" autoFocus={justOn && !savedSite} value={site} onChange={(e) => setSite(e.target.value)} /></div>
-            <button className={`btn${savedSite ? ' ghost' : ''}`} disabled={busy || site.trim() === savedSite}><Save aria-hidden /> {savedSite ? 'Save' : 'Next'}</button>
-          </form>
-          <div className="help">The address your customers open. The bot answers only there, with or without www.</div>
-          {savedSite && <PasteGuide line={line} site={savedSite} />}
-          <div className="help">Want to try the bot first? <TestLink shopId={shopId} />. An order you place there is a real one in your shop.</div>
+          <div className="strong" id="web-sites">1. Your website address</div>
+          {b.sites.length > 0 && (
+            <ul className="site-list" aria-labelledby="web-sites">
+              {b.sites.map((s) => (
+                <li key={s.host}>
+                  <a className="link" href={`https://${s.host}`} target="_blank" rel="noreferrer">{s.host}</a>
+                  <Seen at={s.seenAt} />
+                  <button type="button" className="btn subtle icon-btn sm" disabled={busy} onClick={() => void remove(s.host)} aria-label={`Remove ${s.host}`}><Trash2 aria-hidden /></button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {b.sites.length < b.maxSites && (
+            <form className="row no-wrap-row mt-1" onSubmit={(e) => { e.preventDefault(); void add(); }}>
+              <input id="web-site" aria-label={b.sites.length ? 'Another website address' : 'Your website address'} inputMode="url" maxLength={200} placeholder={b.sites.length ? 'another-shop.pk' : 'shop.pk'} autoFocus={justOn && !b.sites.length} value={site} onChange={(e) => setSite(e.target.value)} />
+              <button className={`btn${b.sites.length ? ' ghost' : ''}`} disabled={busy || !site.trim()}>{b.sites.length ? <><Plus aria-hidden /> Add</> : 'Next'}</button>
+            </form>
+          )}
+          <div className="help">Up to {b.maxSites} websites. The bot answers only on these, with or without www, and sells the same products on all of them.</div>
+          {todo
+            ? <PasteGuide key={todo} line={line} site={todo} />
+            : hosts[0] && <details className="mt-2"><summary className="link">Show my line and the steps again</summary><PasteGuide line={line} site={hosts[0]} /></details>}
+          <div className="help">Want to try the bot first? <TestLink shopId={b.shopId} />. An order you place there is a real one in your shop.</div>
         </div>
       )}
     </div>
   );
 }
 
-export interface ShopWebsiteBot { on: boolean; open: boolean; chatsThisMonth: number; limit: number }
+interface ShopAccess { open: boolean; plan: string; unpaid: boolean; sites: Site[] }
+export interface ShopWebsiteBot extends ShopAccess { on: boolean; chatsThisMonth: number; limit: number }
+
+/** What the founders need beside the switch. It never blocks them: a shop on any plan can be opened. */
+function AccessFacts({ s }: { s: ShopAccess }) {
+  return (
+    <>
+      <span className="row gap-1">
+        <Pill kind={s.open && s.plan !== 'pro' ? 'warning' : 'neutral'}>{s.open && s.plan !== 'pro' ? `Open, but on ${humanize(s.plan)}` : humanize(s.plan)}</Pill>
+        {s.unpaid && <Pill kind="danger">Unpaid: its bot is off</Pill>}
+      </span>
+      {s.sites.length > 0 && <span className="d block">{s.sites.map((x) => `${x.host} (${x.seenAt ? `seen ${ago(x.seenAt)}` : 'not seen yet'})`).join(', ')}</span>}
+    </>
+  );
+}
 
 /** Open or close one shop. The page changes at once, back if the server says no; `busy` is the shop being saved. */
 function useOpenShop(onSaved: (shopId: string, open: boolean) => void): { busy: string | null; set: (shopId: string, name: string, open: boolean) => Promise<void> } {
@@ -191,7 +249,7 @@ function useOpenShop(onSaved: (shopId: string, open: boolean) => void): { busy: 
 }
 
 /** The founders' switch for one shop, on its page in the console. */
-export function WebsiteBotShop({ shopId, name, bot, own, onSaved }: { shopId: string; name: string; bot: ShopWebsiteBot; own: WebsiteChat | undefined; onSaved: (open: boolean) => void }) {
+export function WebsiteBotShop({ shopId, name, bot, own, onSaved }: { shopId: string; name: string; bot: ShopWebsiteBot; own: { enabled?: boolean } | undefined; onSaved: (open: boolean) => void }) {
   const { busy, set } = useOpenShop((_id, open) => onSaved(open));
   return (
     <div className="card pad mt-2">
@@ -199,8 +257,9 @@ export function WebsiteBotShop({ shopId, name, bot, own, onSaved }: { shopId: st
         <div>
           <div className="t"><Globe size={16} aria-hidden /> Website bot</div>
           <div className="d">{bot.open
-            ? `Open. The owner sees the on/off button, and has it ${own?.enabled ? 'on' : 'off'}${own?.sites?.length ? ` for ${own.sites.join(', ')}` : ''}. ${bot.chatsThisMonth.toLocaleString('en-PK')} of ${bot.limit.toLocaleString('en-PK')} chats this month.`
-            : `Closed. The owner sees a blurred button and “Contact ${PRODUCT_NAME} for website bot activation”.`}</div>
+            ? `Open. The owner sees the on/off button, and has it ${own?.enabled ? 'on' : 'off'}. ${bot.chatsThisMonth.toLocaleString('en-PK')} of ${bot.limit.toLocaleString('en-PK')} chats this month.`
+            : `Closed. The owner sees a blurred button and “${bot.plan === 'pro' ? `Contact ${PRODUCT_NAME} for website bot activation` : 'Upgrade to Pro to use the bot on your website'}”.`}</div>
+          <div className="mt-1"><AccessFacts s={bot} /></div>
           {!bot.on && <div className="d strong">It is stopped for every shop right now: <Link href="/platform/access" className="link">Access</Link>.</div>}
           {bot.on && bot.open && own?.enabled && <div className="d"><TestLink shopId={shopId} /></div>}
         </div>
@@ -210,7 +269,7 @@ export function WebsiteBotShop({ shopId, name, bot, own, onSaved }: { shopId: st
   );
 }
 
-interface Shops { on: boolean; shops: { id: string; name: string; open: boolean }[] }
+interface Shops { on: boolean; shops: (ShopAccess & { id: string; name: string })[] }
 
 /** Access in the console: which shops have the website bot, and one stop for all of them. */
 export function WebsiteBotShops() {
@@ -236,7 +295,7 @@ export function WebsiteBotShops() {
     <div className="card mt-3">
       <div className="card-head"><div>
         <h2><Globe size={18} aria-hidden /> Website bot</h2>
-        <div className="desc">Turn on the shops that may use it. They get a working on/off button in their Settings; every other shop sees it blurred.</div>
+        <div className="desc">Turn on the shops that may use it. They get a working on/off button in their Settings, for up to 3 websites. Every other shop sees it blurred, even on Pro.</div>
       </div></div>
       {!b ? <div className="skeleton" style={{ height: 80, margin: 16 }} /> : (
         <>
@@ -251,7 +310,7 @@ export function WebsiteBotShops() {
           <ul className="switch-list">
             {b.shops.map((s) => (
               <li key={s.id} className="setting-row">
-                <Link href={`/platform/shops/${s.id}`} className="link">{s.name}</Link>
+                <div className="stack-sm"><Link href={`/platform/shops/${s.id}`} className="link">{s.name}</Link><AccessFacts s={s} /></div>
                 <Switch label={`Website bot for ${s.name}`} checked={s.open} busy={busy === s.id} onChange={(open) => void set(s.id, s.name, open)} />
               </li>
             ))}

@@ -1,5 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { getSubscription, isUnpaid } from '../lib/billing';
 import { serialize } from '../lib/keyed-queue';
+import { logger } from '../lib/logger';
 
 /**
  * The founders' switch for the website chat, kept in `platform_settings` under one key: a switch for
@@ -34,7 +36,8 @@ export interface Shop { merchantId: string; name: string; sites: string[] }
 // a moment. A route that changes either switch calls forgetShops(); a change made in the database takes 30 s.
 const SHOP_TTL_MS = 30_000;
 const shops = new Map<string, { until: number; shop: Shop | null }>();
-export const forgetShops = (): void => shops.clear();
+const seen = new Map<string, number>(); // when last_seen_at of a website was last written
+export const forgetShops = (): void => { shops.clear(); seen.clear(); };
 
 /** "https://www.shop.pk/" and "shop.pk" are one website. Empty when it is no address at all. */
 export function hostOf(site: string): string {
@@ -48,6 +51,22 @@ export function hostOf(site: string): string {
 /** Our own test page (site/chat-test.html) works for every open shop, so a shop can be tried before its own site has the line. */
 const TEST_PAGE_HOST = 'sahulatcart.com';
 
+export interface Site { host: string; /** When a page there last loaded the chat box; null means never. */ seenAt: string | null }
+
+export async function sitesOf(db: SupabaseClient, merchantId: string): Promise<Site[]> {
+  const { data, error } = await db.from('website_sites').select('host, last_seen_at').eq('merchant_id', merchantId).order('created_at', { ascending: true });
+  if (error) throw new Error(`websites not read: ${error.message}`);
+  return (data as { host: string; last_seen_at: string | null }[]).map((r) => ({ host: r.host, seenAt: r.last_seen_at }));
+}
+
+/** Called on every page view, written at most every ten minutes. It only informs, so it never holds up or fails the page. */
+export function markSeen(db: SupabaseClient, merchantId: string, host: string): void {
+  if (host === TEST_PAGE_HOST || (seen.get(host) ?? 0) > Date.now() - 10 * 60_000) return;
+  seen.set(host, Date.now());
+  void db.from('website_sites').update({ last_seen_at: new Date().toISOString() }).eq('host', host).eq('merchant_id', merchantId)
+    .then(({ error }) => { if (error) logger.warn({ err: error.message, merchantId }, 'website last_seen_at not saved'); });
+}
+
 /** The shop, or null when its website chat is off. Throws when the database did not answer: that is not "off". */
 export async function openShop(db: SupabaseClient, id: string): Promise<Shop | null> {
   const kept = shops.get(id);
@@ -55,10 +74,9 @@ export async function openShop(db: SupabaseClient, id: string): Promise<Shop | n
   const access = await websiteAccess(db);
   const merchant = openFor(access, id) ? await db.from('merchants').select('business_name, status, settings').eq('id', id).maybeSingle() : { data: null, error: null };
   if (merchant.error) throw new Error(`website chat lookup failed: ${merchant.error.message}`);
-  const m = merchant.data as { business_name: string | null; status: string; settings: { botEnabled?: boolean; websiteChat?: { enabled?: unknown; sites?: unknown } } | null } | null;
-  const own = m?.settings?.websiteChat;
-  const on = !!m && m.status !== 'suspended' && m.settings?.botEnabled !== false && own?.enabled === true;
-  const shop = on ? { merchantId: id, name: m.business_name ?? 'Shop', sites: [TEST_PAGE_HOST, ...(Array.isArray(own.sites) ? own.sites : []).map((s) => hostOf(String(s))).filter(Boolean)] } : null;
+  const m = merchant.data as { business_name: string | null; status: string; settings: { botEnabled?: boolean; websiteChat?: { enabled?: unknown } } | null } | null;
+  const on = !!m && m.status !== 'suspended' && m.settings?.botEnabled !== false && m.settings?.websiteChat?.enabled === true && !isUnpaid(await getSubscription(db, id));
+  const shop = on ? { merchantId: id, name: m.business_name ?? 'Shop', sites: [TEST_PAGE_HOST, ...(await sitesOf(db, id)).map((s) => s.host)] } : null;
   if (shops.size > 1000) shops.clear(); // ids come from outside: made-up ones must not fill the memory
   shops.set(id, { until: Date.now() + SHOP_TTL_MS, shop });
   return shop;

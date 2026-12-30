@@ -392,6 +392,10 @@ input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; m
 .paste-guide { padding: 16px; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface-2); }
 .paste-guide ol { margin: 14px 0; padding-left: 20px; }
 .paste-guide li { margin: 6px 0; color: var(--muted); font-size: 14px; }
+.site-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.site-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.site-list li .btn { margin-left: auto; }
+.stack-sm { display: grid; gap: 4px; justify-items: start; }
 .switch-list { list-style: none; margin: 0; padding: 0; max-height: 420px; overflow-y: auto; }
 .switch-list li { padding: 12px 22px; border-top: 1px solid var(--border); }
 @media (pointer: coarse) { .switch input { inset: -10px; width: auto; height: auto; } } /* 44px touch target around a 24px toggle */

@@ -2,6 +2,32 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-30 — Website chat: Pro plan, three websites per shop, and proof of where it runs (not deployed)
+
+**Asked:** the website bot belongs to Pro because of the AI cost; up to 3 websites per shop, since many run
+several businesses on one number; merchants see an upgrade message; and the founders still decide who gets
+it, even on Pro. Also: only a paying shop, and only on its own website.
+
+**Now.** A closed shop reads "Upgrade to Pro to use the bot on your website" (on Pro: "Contact Sahulatcart").
+The founders' switch decides alone; Access shows each shop's plan, "Open, but on Basic", "Unpaid" and its
+websites. An unpaid shop has no chat icon. Settings lists the websites with "Working, seen 5 min ago" or
+"Not seen yet", re-read when the merchant comes back to the tab. A new address lands in the founders' inbox.
+
+- **The addresses moved from `merchants.settings` to a table**, `website_sites`, added to 0024 (not applied
+  anywhere yet). The address is the key, so two shops cannot have the same one even at the same moment, and
+  "last seen" can be written on a page view without rewriting the settings somebody may be saving.
+- **With one shop per address, "instagram.com/myshop" became a trap**: the first shop to enter it would have
+  taken instagram.com from everyone. Such hosts are refused with the reason.
+- **Closing a shop by itself when it leaves Pro was considered and left out.** All three plan dialogs offer
+  Undo, which would have brought the plan back but not the bot. The console shows it instead.
+- **Known limit:** the websites of one shop share its products and its name, so a shoe website's bot can
+  offer clothes. Not solved here.
+
+**Checked:** 829 backend tests; the migration in a scratch Postgres (PGlite), including the second shop's
+refusal and no access for browsers; typecheck, lint and the production build of the portal; in a browser
+against an in-memory backend, both sides, phone width and dark mode. The unpaid screen was seen with a
+changed answer, not a real unpaid shop.
+
 ## 2026-12-30 — Website chat: the merchant is shown where to paste the line (not deployed)
 
 **Asked:** after turning the bot on, the merchant gives the website address and then picks from four

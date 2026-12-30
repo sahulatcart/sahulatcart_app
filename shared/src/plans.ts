@@ -19,6 +19,8 @@ export const PLANS: Record<Plan, { label: string; conversations: number; trialDa
  * owner's decision, 2026-12-29). A chat is one visitor who wrote at least one message that month.
  */
 export const WEBSITE_CHATS_PER_MONTH = 3000;
+/** Websites one shop may run the bot on (the owner's decision, 2026-12-30). They share its catalogue and its chats. */
+export const WEBSITES_PER_SHOP = 3;
 
 export const SubscriptionStatus = ['trial', 'active', 'past_due', 'expired'] as const;
 export type SubscriptionStatus = (typeof SubscriptionStatus)[number];

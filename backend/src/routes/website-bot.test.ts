@@ -35,27 +35,31 @@ const call = (who: string, method: 'GET' | 'PUT' | 'PATCH', url: string, payload
 const open = (id: string, on = true) => call('founder', 'PUT', `/platform/merchants/${id}/website-bot`, { open: on });
 const turnOn = (who: string, sites: unknown[] = ['https://www.Ali.pk/shop']) => call(who, 'PUT', '/admin/website-bot', { enabled: true, sites });
 const icon = async (origin: string) => (await app.inject({ method: 'GET', url: `/api/v1/web-chat/${ALI}`, headers: { origin } })).statusCode;
+const mine = async (who = 'owner') => (await call(who, 'GET', '/admin/website-bot')).json();
 const settings = (id: string) => db.rows('merchants').find((m) => m.id === id)!.settings;
 
 describe('the merchant’s button', () => {
   it('is locked until the founders open the shop, and the server refuses it too', async () => {
-    expect((await call('owner', 'GET', '/admin/settings')).json().websiteBot).toEqual({ open: false, shopId: ALI });
+    expect(await mine()).toEqual({ open: false, shopId: ALI, plan: 'pilot', unpaid: false, enabled: false, sites: [], maxSites: 3 });
     const r = await turnOn('owner');
-    expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'Contact Sahulatcart for website bot activation' }]);
+    expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'Upgrade to Pro to use the bot on your website' }]);
+    // Being on Pro does not open it either: only the founders do.
+    db.add('subscriptions', { merchant_id: ALI, plan: 'pro', status: 'active' });
+    expect(await mine()).toMatchObject({ open: false, plan: 'pro' });
+    expect((await turnOn('owner')).json().error.message).toBe('Contact Sahulatcart for website bot activation');
     // Nor through the general settings route.
-    expect((await call('owner', 'PATCH', '/admin/settings', { settings: { websiteChat: { enabled: true, sites: ['ali.pk'] } } })).statusCode).toBe(400);
+    expect((await call('owner', 'PATCH', '/admin/settings', { settings: { websiteChat: { enabled: true } } })).statusCode).toBe(400);
     expect(settings(ALI)).toEqual({ codEnabled: true });
   });
 
   it('works for the opened shop only, from the first moment, and keeps the other settings', async () => {
     expect((await open(ALI)).statusCode).toBe(200);
-    expect((await call('owner', 'GET', '/admin/settings')).json().websiteBot.open).toBe(true);
-    expect((await call('other', 'GET', '/admin/settings')).json().websiteBot.open).toBe(false);
+    expect([(await mine()).open, (await mine('other')).open]).toEqual([true, false]);
     expect((await turnOn('other')).statusCode).toBe(403);
 
     expect(await icon('https://ali.pk')).toBe(403); // opened, but the owner has not turned it on
-    expect((await turnOn('owner')).json().websiteChat).toEqual({ enabled: true, sites: ['ali.pk'] });
-    expect(settings(ALI)).toEqual({ codEnabled: true, websiteChat: { enabled: true, sites: ['ali.pk'] } });
+    expect((await turnOn('owner')).json()).toMatchObject({ enabled: true, sites: [{ host: 'ali.pk', seenAt: null }] });
+    expect(settings(ALI)).toEqual({ codEnabled: true, websiteChat: { enabled: true } });
     expect(await icon('https://ali.pk')).toBe(200);
 
     expect((await call('owner', 'PUT', '/admin/website-bot', { enabled: false, sites: ['ali.pk'] })).statusCode).toBe(200);
@@ -71,8 +75,49 @@ describe('the merchant’s button', () => {
   it('is not for staff, and takes only a website address', async () => {
     await open(ALI);
     expect((await turnOn('staff')).statusCode).toBe(403);
-    for (const bad of ['my shop', '@ali', 'javascript:alert(1)', 'localhost', '', 5]) expect((await turnOn('owner', [bad])).statusCode).toBe(400);
+    for (const bad of ['my shop', '@ali', 'javascript:alert(1)', 'localhost', '', 5, 'instagram.com/ali', 'https://www.facebook.com/ali', 'daraz.pk/shop/ali']) expect((await turnOn('owner', [bad])).statusCode).toBe(400);
     expect((await call('owner', 'PUT', '/admin/website-bot', { enabled: 'yes', sites: [] })).statusCode).toBe(400);
+  });
+});
+
+describe('the shop’s websites', () => {
+  const set = (who: string, ...sites: string[]) => call(who, 'PUT', '/admin/website-bot', { enabled: true, sites });
+  beforeEach(async () => { await open(ALI); await open(OTHER); });
+
+  it('are three at most, and one taken off the list stops at once', async () => {
+    expect((await set('owner', 'a.pk', 'b.pk', 'c.pk', 'd.pk')).statusCode).toBe(400);
+    expect((await set('owner', 'a.pk', 'b.pk', 'https://www.c.pk')).statusCode).toBe(200);
+    expect([await icon('https://a.pk'), await icon('https://www.b.pk'), await icon('https://c.pk'), await icon('https://d.pk')]).toEqual([200, 200, 200, 403]);
+    expect((await set('owner', 'a.pk', 'd.pk')).json().sites.map((s: { host: string }) => s.host)).toEqual(['a.pk', 'd.pk']);
+    expect([await icon('https://b.pk'), await icon('https://d.pk')]).toEqual([403, 200]);
+  });
+
+  it('belong to one shop: a second shop is refused, and keeps what it had', async () => {
+    await set('owner', 'a.pk');
+    await set('other', 'mine.pk');
+    const r = await set('other', 'mine.pk', 'www.a.pk');
+    expect([r.statusCode, r.json().error.code]).toEqual([409, 'website_in_use']);
+    expect((await mine('other')).sites.map((s: { host: string }) => s.host)).toEqual(['mine.pk']);
+    await set('owner'); // given up by the first shop
+    expect((await set('other', 'mine.pk', 'a.pk')).statusCode).toBe(200);
+  });
+
+  it('show when the line was last seen, but not for a copied line or our test page', async () => {
+    await set('owner', 'a.pk', 'b.pk');
+    await icon('https://copied.pk');
+    await icon('https://www.sahulatcart.com');
+    expect((await mine()).sites.map((s: { seenAt: string | null }) => s.seenAt)).toEqual([null, null]);
+    await icon('https://www.a.pk');
+    await new Promise((r) => setTimeout(r)); // written after the answer
+    const [a, b] = (await mine()).sites;
+    expect([Date.now() - Date.parse(a.seenAt) < 60_000, b.seenAt]).toEqual([true, null]);
+  });
+
+  it('tell the founders when one is added, and not when nothing changed', async () => {
+    await set('owner', 'a.pk');
+    await set('owner', 'a.pk');
+    await set('owner');
+    expect(db.rows('platform_notifications').map((n) => [n.kind, n.merchant_id, n.title])).toEqual([['website_added', ALI, 'Ali Garments: website bot added to a.pk']]);
   });
 });
 
@@ -99,7 +144,10 @@ describe('the founders’ switches', () => {
     expect(await icon('https://ali.pk')).toBe(403);
     // Opening another shop meanwhile must not switch everything back on.
     await open(OTHER);
-    expect((await call('founder', 'GET', '/platform/website-bot')).json()).toEqual({ on: false, shops: [{ id: ALI, name: 'Ali Garments', open: true }, { id: OTHER, name: 'Other', open: true }] });
+    expect((await call('founder', 'GET', '/platform/website-bot')).json()).toEqual({ on: false, shops: [
+      { id: ALI, name: 'Ali Garments', open: true, plan: 'pilot', unpaid: false, sites: [{ host: 'ali.pk', seenAt: expect.any(String) }] },
+      { id: OTHER, name: 'Other', open: true, plan: 'pilot', unpaid: false, sites: [] },
+    ] });
     expect(await icon('https://ali.pk')).toBe(403);
     await call('founder', 'PUT', '/platform/website-bot', { on: true });
     expect(await icon('https://ali.pk')).toBe(200);
@@ -114,7 +162,8 @@ describe('the founders’ switches', () => {
 
   it('the shop’s page in the console shows both', async () => {
     await open(ALI);
+    db.add('subscriptions', { merchant_id: ALI, plan: 'basic', status: 'past_due' });
     const { websiteBot } = (await call('founder', 'GET', `/platform/merchants/${ALI}`)).json();
-    expect(websiteBot).toEqual({ on: true, open: true, chatsThisMonth: 0, limit: 3000 });
+    expect(websiteBot).toEqual({ on: true, open: true, plan: 'basic', unpaid: true, sites: [], chatsThisMonth: 0, limit: 3000 });
   });
 });

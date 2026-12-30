@@ -44,6 +44,9 @@ export function addMonths(iso: string, n: number): string {
   return d.toISOString();
 }
 
+/** A shop with no subscription row (older than P7) is not unpaid. */
+export const isUnpaid = (sub: Pick<Subscription, 'status'> | null): boolean => sub?.status === 'past_due' || sub?.status === 'expired';
+
 /**
  * What the bot may do for this shop (FR-P7.6). Off beats everything; a shop with no subscription
  * row (older than P7) sells, never fail-closed; past_due/expired or a used-up conversation
@@ -53,7 +56,7 @@ export function botMode(m: { status?: string | null; settings?: { botEnabled?: b
   if (m.status === 'suspended') return { mode: 'off', reason: 'suspended' };
   if (m.settings?.botEnabled === false) return { mode: 'off', reason: 'bot_off' };
   if (!sub) return { mode: 'sell', reason: null };
-  if (sub.status === 'past_due' || sub.status === 'expired') return { mode: 'handoff', reason: 'past_due' };
+  if (isUnpaid(sub)) return { mode: 'handoff', reason: 'past_due' };
   if (conversationsThisMonth >= PLANS[sub.plan].conversations) return { mode: 'handoff', reason: 'limit' };
   return { mode: 'sell', reason: null };
 }
@@ -80,7 +83,7 @@ export async function billingMode(db: SupabaseClient, merchant: { id: string; st
   // A trial that has used its messages ends here, at the next buyer's message, and not up to six
   // hours later when the job runs: "whichever comes first" is what the pricing page promises.
   if (sub.status === 'trial' && (await settleTrial(db, sub)).ended) sub = { ...sub, status: 'past_due' };
-  if (sub.status === 'past_due' || sub.status === 'expired') return botMode(merchant, sub, 0);
+  if (isUnpaid(sub)) return botMode(merchant, sub, 0);
   return botMode(merchant, sub, await conversationsThisMonth(db, merchant.id));
 }
 

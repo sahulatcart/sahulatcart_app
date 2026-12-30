@@ -9,7 +9,7 @@ import { notify } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
 import { runOrchestrator } from '../orchestrator/orchestrator';
 import type { NormalizedMessage } from '../whatsapp/types';
-import { hostOf, openShop, type Shop } from './access';
+import { hostOf, markSeen, openShop, type Shop } from './access';
 import { readChat, visitorId, type WebMessage } from './channel';
 
 /**
@@ -17,7 +17,8 @@ import { readChat, visitorId, type WebMessage } from './channel';
  *
  * Two switches must both be on, and anything missing means off (access.ts):
  *   the founders'  platform_settings 'website_chat' = { on: boolean, shops: [merchant id, …] }
- *   the merchant's merchants.settings.websiteChat   = { enabled: boolean, sites: ['shop.pk', …] }
+ *   the merchant's merchants.settings.websiteChat   = { enabled: boolean }
+ * The addresses it answers on are rows of website_sites. An unpaid shop has no chat.
  */
 
 const MINUTE = 60_000;
@@ -116,7 +117,10 @@ export async function webChatRoutes(app: FastifyInstance): Promise<void> {
   app.options(`${base}/messages`, async (_req, reply) => reply.code(204).send());
 
   /** Asked on every page view, so it creates nothing. No answer means no chat icon. */
-  app.get(base, async (req) => ({ name: (await openShop(db, shopId(req)))!.name }));
+  app.get(base, async (req) => {
+    markSeen(db, shopId(req), hostOf(req.headers.origin!));
+    return { name: (await openShop(db, shopId(req)))!.name };
+  });
 
   app.get(`${base}/messages`, async (req, reply): Promise<Answer | undefined> => {
     const key = req.headers['x-visitor'];

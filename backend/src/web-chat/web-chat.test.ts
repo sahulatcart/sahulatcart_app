@@ -74,8 +74,9 @@ beforeEach(() => {
   forgetShops();
   key = KEY;
   after = undefined;
-  for (const [id, name, site] of [[ALI, 'Ali Garments', 'ali.pk'], [OTHER, 'Other', 'https://other.pk/']] as const) {
-    db.add('merchants', { id, business_name: name, status: 'active', bot_persona: {}, settings: { defaultDeliveryCharge: 20000, upsellEnabled: false, websiteChat: { enabled: true, sites: [site] } }, negotiation_defaults: { maxDiscountPct: 20 } });
+  for (const [id, name, site] of [[ALI, 'Ali Garments', 'ali.pk'], [OTHER, 'Other', 'other.pk']] as const) {
+    db.add('merchants', { id, business_name: name, status: 'active', bot_persona: {}, settings: { defaultDeliveryCharge: 20000, upsellEnabled: false, websiteChat: { enabled: true } }, negotiation_defaults: { maxDiscountPct: 20 } });
+    db.add('website_sites', { host: site, merchant_id: id, last_seen_at: null });
   }
   db.add('platform_settings', { key: 'website_chat', value: { on: true, shops: [ALI, OTHER] } });
   db.add('merchant_users', { id: 'member-1', merchant_id: ALI, auth_user_id: 'u-owner', role: 'owner', is_active: true, email: 'owner@ali.pk' });
@@ -109,6 +110,8 @@ describe('who may use it', () => {
     ['the merchant never switched it on', () => { delete shopRow(ALI).settings.websiteChat; }],
     ['the bot is off', () => { shopRow(ALI).settings.botEnabled = false; }],
     ['the shop is suspended', () => { shopRow(ALI).status = 'suspended'; }],
+    ['the shop has not paid', () => { db.add('subscriptions', { merchant_id: ALI, plan: 'pro', status: 'past_due' }); }],
+    ['the owner took the website off the list', () => { db.rows('website_sites').length = 0; }],
   ])('there is no chat when %s', async (_why, change) => {
     change();
     forgetShops();

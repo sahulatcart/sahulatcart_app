@@ -100,6 +100,7 @@ export default function BillingPage() {
             </div>
             <button className="btn ghost" onClick={request} disabled={busy || want === b.plan}><Send aria-hidden /> Ask for this plan</button>
           </div>
+          <div className="hint">Pro also puts the bot on your own website, on up to 3 websites.</div>
           {s?.requestedPlan && <div className="hint">Requested: {humanize(s.requestedPlan)}. We apply it and confirm by notification.</div>}
         </div>
 

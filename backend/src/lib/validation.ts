@@ -46,7 +46,7 @@ export const invalidSettingsField = firstInvalid({
   unpaidExpiryHours: (v) => Number.isInteger(v) && (v as number) >= 6 && (v as number) <= 72, // P4: bank orders with no screenshot
   botEnabled: bool,
   upsellEnabled: bool,
-  websiteChat: () => false, // only PUT /admin/website-chat writes it: that route checks the founders' switch and the addresses
+  websiteChat: () => false, // only PUT /admin/website-bot writes it: that route checks the founders' switch
   // The link Meta's signup popup is pre-filled with. Saved tidied by PUT /whatsapp/website; this
   // route only lets an already-tidied link (or null) through.
   website: (v) => v === null || (typeof v === 'string' && normalizeWebsite(v) === v),

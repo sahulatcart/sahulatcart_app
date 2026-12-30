@@ -61,8 +61,9 @@ class Query implements PromiseLike<Result> {
     let rows: Row[];
     const table = this.db.rows(this.table);
     if (this.op === 'insert') {
-      // The one unique constraint the code relies on as logic: webhook_events.event_id is the idempotency check.
-      const dup = this.table === 'webhook_events' && [this.payload].flat().some((p) => table.some((r) => r.event_id === p.event_id));
+      // The unique constraints the code relies on as logic: webhook_events.event_id is the idempotency check, website_sites.host is one shop per website.
+      const key = ({ webhook_events: 'event_id', website_sites: 'host' } as Record<string, string>)[this.table];
+      const dup = !!key && [this.payload].flat().some((p) => table.some((r) => r[key] === p[key]));
       if (dup) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
       rows = [this.payload].flat().map((r) => this.db.add(this.table, r));
     }

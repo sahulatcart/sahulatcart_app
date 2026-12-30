@@ -8,7 +8,7 @@ import Dialog from '../../../../components/Dialog';
 import { api, apiError, apiJson, dt, rs } from '../../../../lib/api';
 import { fileUrl } from '../../../../lib/format';
 import { useToast } from '../../../../components/Toast';
-import { WebsiteBotShop, type ShopWebsiteBot, type WebsiteChat } from '../../../../components/WebsiteBot';
+import { WebsiteBotShop, type ShopWebsiteBot } from '../../../../components/WebsiteBot';
 import { ago, changePlan, ChangePlanDialog, day, phone, SellingBadge, sellingTone, type PlanOption, type Selling } from '../../../../components/ConsoleParts';
 
 /**
@@ -131,7 +131,7 @@ export default function PlatformShop() {
   if (!d) return <AppShell variant="platform"><BackLink href="/platform" label="Shops" /><div className="skeleton" style={{ height: 40, width: 260, marginBottom: 20 }} /><div className="skeleton" style={{ height: 64, marginBottom: 20 }} /><div className="skeleton" style={{ height: 240 }} /></AppShell>;
 
   const m = d.merchant;
-  const s = (m.settings ?? {}) as { botEnabled?: boolean; codEnabled?: boolean; defaultDeliveryCharge?: number; afterFreeQuota?: string; unpaidExpiryHours?: number; websiteChat?: WebsiteChat; suspension?: { reason?: string; at?: string; by?: string } };
+  const s = (m.settings ?? {}) as { botEnabled?: boolean; codEnabled?: boolean; defaultDeliveryCharge?: number; afterFreeQuota?: string; unpaidExpiryHours?: number; websiteChat?: { enabled?: boolean }; suspension?: { reason?: string; at?: string; by?: string } };
   const nd = (m.negotiation_defaults ?? {}) as { maxDiscountPct?: number; roundsMax?: number; stalemateAction?: string };
   const hours = Object.entries(m.business_hours ?? {});
   const suspended = m.status === 'suspended';
