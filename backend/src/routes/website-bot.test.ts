@@ -67,6 +67,46 @@ describe('the merchant’s button', () => {
     expect(await icon('https://ali.pk')).toBe(403);
   });
 
+  it('two saves at the same moment keep the limit of three websites, and neither undoes the other’s setting', async () => {
+    await open(ALI);
+    const all = await Promise.all([1, 2, 3, 4].map((n) => call('owner', 'PUT', '/admin/website-bot', { enabled: true, sites: [`a${n}.pk`, `b${n}.pk`, `c${n}.pk`] })));
+    expect(all.map((r) => r.statusCode)).toEqual([200, 200, 200, 200]);
+    expect(db.rows('website_sites')).toHaveLength(3);
+    await Promise.all([
+      call('owner', 'PUT', '/admin/website-bot', { enabled: false, sites: ['a4.pk'] }),
+      call('owner', 'PATCH', '/admin/settings', { settings: { websiteAdvanceAbove: 500000 } }),
+    ]);
+    expect(settings(ALI)).toEqual({ codEnabled: true, websiteChat: { enabled: false }, websiteAdvanceAbove: 500000 });
+  });
+
+  it('the bot switched off, a suspended shop and a closed one are off on the website at once', async () => {
+    const works = () => icon('https://ali.pk');
+    await open(ALI);
+    await turnOn('owner');
+    expect(await works()).toBe(200);
+    await call('owner', 'PATCH', '/admin/settings', { settings: { botEnabled: false } });
+    expect(await works()).toBe(403);
+    settings(ALI).botEnabled = true;
+    forgetShops();
+    expect(await works()).toBe(200);
+    expect((await app.inject({ method: 'POST', url: `/api/v1/platform/merchants/${ALI}/suspend`, headers: { authorization: 'Bearer jwt.founder.sig' }, payload: { reason: 'test' } })).statusCode).toBe(200);
+    expect(await works()).toBe(403);
+    db.rows('merchants').find((m) => m.id === ALI)!.status = 'active';
+    forgetShops();
+    // Somebody opens the page in the very moment the founders close the shop: their old answer is not kept.
+    await Promise.all([works(), open(ALI, false), works()]);
+    expect(await works()).toBe(403);
+  });
+
+  it.each(['x.com', 'www.olx.com.pk', 'amazon.com', 'daraz.com.bd', 't.me/shop', 'whatsapp.com', 'linktr.ee/ali', 'www.sahulatcart.com', 'appadmin-production-0a30.up.railway.app'])('%s is nobody’s own website', async (site) => {
+    await open(ALI);
+    expect((await turnOn('owner', [site])).statusCode).toBe(400);
+  });
+  it.each(['relax.com', 'alix.com', 'ali.myshopify.com', 'boxt.me'])('%s is', async (site) => {
+    await open(ALI);
+    expect((await turnOn('owner', [site])).statusCode).toBe(200);
+  });
+
   it('can be tried on our own test page before the shop has entered a website', async () => {
     await open(ALI);
     expect((await turnOn('owner', [])).statusCode).toBe(200);

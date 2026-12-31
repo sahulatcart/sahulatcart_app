@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { isPakistaniMobile, phoneDigits, samePhone } from '../lib/phone';
+import { latinDigits, mobileOf, samePhone } from '../lib/phone';
 import { tooMany } from '../lib/too-many';
 
 /**
@@ -23,16 +23,17 @@ const AROUND = /\b(hai|he|h|ye|yeh|ji|jee|aur|ok|sorry|order|number|no|num|mera|
  * The order number (digits only) and the mobile number in a message. `named`: it was written as an order number
  * ("SC-1042", "order number 1042", "#1042"). A number on its own counts only when this must be about an order we do not
  * know (`asked`) and nothing else is said: "polo 2500 ka hai?" and "150 polo ka order dena hai" name no order.
+ * `more`: something else is said too ("…, kapra phata hua hai"), which the AI has to read.
  */
-export function orderDetails(text: string, asked: boolean): { number: string | null; named: boolean; phone: string | null } {
+export function orderDetails(message: string, asked: boolean): { number: string | null; named: boolean; phone: string | null; more: boolean } {
+  const text = latinDigits(message);
   const hit = PHONE_RE.exec(text)?.[0] ?? null;
-  const digits = phoneDigits(hit?.startsWith('3') ? `0${hit}` : hit);
-  const phone = isPakistaniMobile(digits) ? digits : null;
+  const phone = hit ? mobileOf(hit) : null;
   const rest = (phone ? text.replace(hit!, ' ') : text).replace(PHONE_LIKE_RE, ' ');
   const named = NAMED_RE.exec(rest);
-  if (named) return { number: named[1] ?? named[2] ?? named[3] ?? null, named: true, phone };
-  const bare = asked && !/\p{L}/u.test(rest.replace(AROUND, '')) ? BARE_RE.exec(rest)?.[1] ?? null : null;
-  return { number: bare, named: false, phone };
+  const more = /\p{L}/u.test((named ? rest.replace(named[0], ' ') : rest).replace(AROUND, ''));
+  if (named) return { number: named[1] ?? named[2] ?? named[3] ?? null, named: true, phone, more };
+  return { number: asked && !more ? BARE_RE.exec(rest)?.[1] ?? null : null, named: false, phone, more };
 }
 
 /** Is this the order with that number? "1042" is SC-1042, and SK-1042 for one from before December 2026. */
@@ -40,13 +41,13 @@ export const isNumber = (orderNumber: string | null | undefined, digits: string)
 
 const DAY = 24 * 60 * 60_000;
 const TRIES_PER_CHAT = 3;
-const TRIES_PER_PHONE = 10; // over all chats: a new browser is a new chat
+export const TRIES_PER_PHONE = 10; // over all chats: a new browser is a new chat
 const phoneKey = (merchantId: string, phone: string) => `lookup:${merchantId}:${phone}`;
 
-/** The order, 'none' when the two do not belong together (which of them is wrong is never said), or 'stop' after too many tries. */
-export async function findOrder(db: SupabaseClient, at: { merchantId: string; conversationId: string }, number: string, phone: string): Promise<FoundOrder | 'none' | 'stop'> {
+/** The order, 'none' when the two do not belong together (which of them is wrong is never said), 'stop' after too many of those, or 'often' when this mobile number was asked about too often today. */
+export async function findOrder(db: SupabaseClient, at: { merchantId: string; conversationId: string }, number: string, phone: string): Promise<FoundOrder | 'none' | 'stop' | 'often'> {
   const key = phoneKey(at.merchantId, phone);
-  if (tooMany(key, TRIES_PER_PHONE, DAY)) return 'stop'; // counted before looking, so that a burst of chats cannot get past it
+  if (tooMany(key, TRIES_PER_PHONE, DAY)) return 'often'; // counted before looking, so that a burst of chats cannot get past it
   const { data, error } = await db.from('orders').select('id, order_number, status, payment_status, eta_text, delivery_phone, customers(wa_id)')
     .eq('merchant_id', at.merchantId).in('order_number', [`SC-${number}`, `SK-${number}`]).limit(1).maybeSingle();
   if (error) throw new Error(`order lookup failed: ${error.message}`);

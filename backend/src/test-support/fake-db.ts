@@ -58,6 +58,7 @@ class Query implements PromiseLike<Result> {
   private matching(): Row[] { return this.db.rows(this.table).filter((r) => this.filters.every((f) => f(r))); }
 
   private run(): Result {
+    if (this.db.broken.has(`${this.op} ${this.table}`)) return { data: null, error: { code: '08006', message: 'connection lost' } };
     let rows: Row[];
     const table = this.db.rows(this.table);
     if (this.op === 'insert') {
@@ -173,6 +174,9 @@ export class FakeDb {
     },
   };
 
+  /** What the database refuses in this test, as 'select orders' or 'insert messages'. */
+  broken = new Set<string>();
+
   /** Storage keys deleted through the fake, in order. */
   removed: string[] = [];
   storage = {
@@ -184,7 +188,7 @@ export class FakeDb {
   };
 
   /** Empty every table (route modules capture the client once, so tests reset rather than replace it). */
-  reset(): void { this.tables = {}; this.counters = {}; this.removed = []; }
+  reset(): void { this.tables = {}; this.counters = {}; this.removed = []; this.broken.clear(); }
   rows(table: string): Row[] { return (this.tables[table] ??= []); }
   add(table: string, r: Row): Row {
     const row = { id: crypto.randomUUID(), created_at: new Date((this.clock += 1000)).toISOString(), ...clone(r) };

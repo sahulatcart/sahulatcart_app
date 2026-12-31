@@ -9,7 +9,8 @@ import { NEW_MERCHANT_SETTINGS, signupGate } from '../lib/signup';
 import { computeReadiness } from '../lib/readiness';
 import { startOfTodayKarachi } from '../lib/hours';
 import { cancelOrder, markCodCollected, rejectPayment, verifyPayment, type ActionResult, type Actor } from '../orchestrator/payment-service';
-import { canRead, viewFor, websiteAccess } from '../web-chat/access';
+import { oneSaveAtATime } from '../lib/keyed-queue';
+import { canRead, forgetShops, viewFor, websiteAccess } from '../web-chat/access';
 import { signedScreenshotUrl } from '../whatsapp/media';
 import { sendText } from '../whatsapp/client';
 import { isWebVisitor } from '../web-chat/channel';
@@ -94,7 +95,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const since = startOfTodayKarachi(); // "today" is the merchant's day, not UTC's (P5)
     const [ordersToday, pending, recent, activeChats, toPrepare, toDispatch, chatsWaiting, qPayments, qChats, qFulfil] = await Promise.all([
       db.from('orders').select('total', { count: 'exact' }).eq('merchant_id', mid).gte('created_at', since).not('order_number', 'is', null),
-      db.from('orders').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('payment_status', 'claimed'),
+      db.from('orders').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('status', 'awaiting_payment').eq('payment_status', 'claimed'), // cancelled since: nothing to check
       db.from('orders').select('id, order_number, status, payment_method, payment_status, total, delivery_name, created_at').eq('merchant_id', mid).not('order_number', 'is', null).order('created_at', { ascending: false }).limit(10),
       db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('status', 'bot_active'),
       // P4 "to do" counts: placed and paid-or-COD orders nobody has started on, and prepared ones not yet sent.
@@ -103,7 +104,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       // Taken-over chats with unread messages: the queue below shows only five, the heading needs them all.
       db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('status', 'human_takeover').gt('unread_count', 0),
       // The "needs you" queue (UI pass 2): the oldest five of each, so the merchant clears what has waited longest.
-      db.from('orders').select('id, order_number, total, delivery_name, created_at').eq('merchant_id', mid).eq('payment_status', 'claimed').order('created_at', { ascending: true }).limit(5),
+      db.from('orders').select('id, order_number, total, delivery_name, created_at').eq('merchant_id', mid).eq('status', 'awaiting_payment').eq('payment_status', 'claimed').order('created_at', { ascending: true }).limit(5),
       db.from('conversations').select('id, last_message_at, unread_count, customers(name, wa_id)').eq('merchant_id', mid).eq('status', 'human_takeover').gt('unread_count', 0).order('last_message_at', { ascending: true }).limit(5),
       db.from('orders').select('id, order_number, status, total, delivery_name, created_at').eq('merchant_id', mid).in('status', ['confirmed', 'paid', 'preparing']).order('created_at', { ascending: true }).limit(5),
     ]);
@@ -233,6 +234,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const saved = context.resume_state as string | undefined;
     const resume = saved && saved !== 'greeting' ? saved : 'browsing';
     delete context.resume_state;
+    // What the bot had asked before the merchant took over is old: a "haan" to the merchant's own offer must not place the order at the bot's price. It reads the order back again.
+    delete context.confirm;
+    context.releasedAt = new Date().toISOString(); // a website visitor's answers of the day are counted from here
     await db.from('conversations').update({ status: 'bot_active', current_state: resume, context }).eq('id', id);
     return reply.send({ ok: true });
   });
@@ -498,7 +502,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ...m.data, bankAccounts: banks?.data ?? [], deliveryZones: zones.data ?? [], readiness });
   });
 
-  app.patch('/api/v1/admin/settings', async (req, reply) => {
+  app.patch('/api/v1/admin/settings', oneSaveAtATime(async (req: FastifyRequest, reply: FastifyReply) => {
     if (!isManager(req.merchantCtx!)) return forbid(reply);
     const mid = req.merchantCtx!.merchantId;
     const b = (req.body ?? {}) as { businessName?: string; negotiationDefaults?: Record<string, unknown>; settings?: Record<string, unknown>; botPersona?: Record<string, unknown> };
@@ -526,8 +530,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     if (b.botPersona) patch.bot_persona = { ...(cur.data?.bot_persona ?? {}), ...b.botPersona };
     const { error } = await db.from('merchants').update(patch).eq('id', mid);
     if (error) return reply.code(400).send({ error: { code: 'DB', message: error.message } });
+    forgetShops(); // the bot switched off is off on the website at once
     return reply.send({ ok: true });
-  });
+  }));
 
   // ── Bank accounts (owner/manager only) ──
   app.post('/api/v1/admin/bank-accounts', async (req, reply) => {

@@ -30,14 +30,23 @@ export interface OrderRow {
 
 /**
  * File a buyer's payment screenshot against their order, from either channel: stored privately, then a claim
- * the merchant decides on. It proves nothing by itself, so nothing here marks the order paid.
+ * the merchant decides on. It proves nothing by itself, so nothing here marks the order paid. 'closed': the merchant
+ * cancelled or verified the order in the same moment, so there is nothing left to check.
  */
-export async function recordPaymentProof(db: SupabaseClient, merchantId: string, orderId: string, media: { buffer: Buffer; mimeType: string }, pay: { id: string; amount: number | null }): Promise<boolean> {
+export async function recordPaymentProof(db: SupabaseClient, merchantId: string, orderId: string, media: { buffer: Buffer; mimeType: string }, pay: { id: string; amount: number | null }): Promise<boolean | 'closed'> {
   const ref = await uploadScreenshot(db, merchantId, orderId, media.buffer, media.mimeType);
   if (!ref) return false;
-  await db.from('payment_claims').insert({ payment_id: pay.id, order_id: orderId, merchant_id: merchantId, screenshot_url: ref, amount: pay.amount ?? 0, status: 'claimed' });
+  const claim = await db.from('payment_claims').insert({ payment_id: pay.id, order_id: orderId, merchant_id: merchantId, screenshot_url: ref, amount: pay.amount ?? 0, status: 'claimed' }).select('id').single();
+  if (claim.error) {
+    logger.error({ err: claim.error.message, orderId }, 'payment claim not saved');
+    return false;
+  }
+  const order = await db.from('orders').update({ payment_status: 'claimed' }).eq('id', orderId).eq('status', 'awaiting_payment').select('id').maybeSingle();
+  if (order.error || !order.data) {
+    await db.from('payment_claims').update({ status: 'rejected', rejection_reason: 'the order was no longer waiting for a payment', decided_at: new Date().toISOString() }).eq('id', claim.data.id);
+    return order.error ? false : 'closed';
+  }
   await db.from('payments').update({ status: 'claimed', claimed_at: new Date().toISOString(), screenshot_url: ref }).eq('id', pay.id);
-  await db.from('orders').update({ payment_status: 'claimed' }).eq('id', orderId);
   await notify(db, merchantId, { type: 'payment_claim', title: 'Payment claim', body: 'Customer sent a payment screenshot — verify it.', data: { orderId, paymentId: pay.id } });
   return true;
 }

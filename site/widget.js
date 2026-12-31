@@ -169,7 +169,8 @@
     const form = el('form', {}, input, el('button', { type: 'submit', 'aria-label': 'Bhejein' }, icon(SEND)));
     // Shown only while an order of this visitor waits for its payment screenshot: the server says when.
     const photo = el('input', { type: 'file', accept: 'image/*', id: 'photo', class: 'sr' });
-    const proof = el('div', { class: 'proof', hidden: true }, photo, el('label', { for: 'photo' }, icon(PHOTO), 'Payment ka screenshot bhejein'));
+    const proofText = el('span', {});
+    const proof = el('div', { class: 'proof', hidden: true }, photo, el('label', { for: 'photo' }, icon(PHOTO), proofText));
     const panel = el('section', { class: 'panel', role: 'dialog', 'aria-label': `${name} chat`, hidden: true },
       el('header', {}, el('div', {}, el('b', {}, name), el('small', {}, 'Automatic assistant')),
         el('button', { type: 'button', 'aria-label': 'Chat band karein', onclick: () => toggle(false) }, icon(CLOSE))),
@@ -191,6 +192,10 @@
 
     const isOpen = () => !panel.hidden;
     const toBottom = () => { log.scrollTop = log.scrollHeight; };
+    // A lower window (a keyboard, a turned phone) must not hide the newest line from somebody who was reading it.
+    let low = true;
+    log.addEventListener('scroll', () => { low = log.scrollHeight - log.scrollTop - log.clientHeight < 60; });
+    if (window.ResizeObserver) new ResizeObserver(() => { if (low) toBottom(); }).observe(log);
     let place = typing; // new lines go above this; older ones above what the visitor wrote before they had loaded
     const bubble = (node) => { log.insertBefore(node, place); toBottom(); return node; };
     const seen = () => { if (last) kept(`${key}-seen`, last); };
@@ -216,7 +221,7 @@
 
     function take(r) {
       live = r.live;
-      if (r.proof !== undefined) proof.hidden = !r.proof;
+      if (r.proof !== undefined) { proof.hidden = !r.proof; proofText.textContent = `Order ${r.proof} ki payment ka screenshot bhejein`; }
       readAt = Date.now();
       if (r.messages.length) activeAt = readAt;
       r.messages.forEach(draw);
@@ -250,12 +255,15 @@
         typing.hidden = false;
         toBottom();
         line = line.then(async () => {
+          const retry = () => { const again = bubble(el('button', { class: 'failed', type: 'button', onclick: () => { again.remove(); input.focus(); attempt(); } }, 'Message nahi gaya. Dobara bhejein')); };
           try {
             await history();
-            take(await call(path, { method: 'POST', body: JSON.stringify({ id, after: last || undefined, ...body }) }));
+            const r = await call(path, { method: 'POST', body: JSON.stringify({ id, after: last || undefined, ...body }) });
+            take(r);
+            if (r.again) retry(); // too fast: not taken
           } catch (e) {
             if (e.status === 403) draw({ from: 'shop', text: 'Ye chat abhi band hai. Baraye meharbani shop se phone ya WhatsApp par rabta karein.' });
-            else { const again = bubble(el('button', { class: 'failed', type: 'button', onclick: () => { again.remove(); input.focus(); attempt(); } }, 'Message nahi gaya. Dobara bhejein')); }
+            else retry();
           }
           waiting -= 1;
           typing.hidden = waiting === 0;

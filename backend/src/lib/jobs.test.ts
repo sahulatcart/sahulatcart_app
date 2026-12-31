@@ -70,6 +70,17 @@ describe('expireUnpaidOrders', () => {
     expect(stock()).toBe(0);
   });
 
+  it('after a refused screenshot the buyer has the same hours again, then the stock comes back', async () => {
+    const o = bankOrder('M', 60);
+    o.payment_status = 'failed';
+    db.add('payment_claims', { order_id: o.id, merchant_id: 'M', status: 'rejected', decided_at: ago(23) });
+    expect(await expireUnpaidOrders(db.client, NOW)).toEqual([]);
+    db.rows('payment_claims')[0]!.decided_at = ago(25);
+    expect(await expireUnpaidOrders(db.client, NOW)).toEqual([o.id]);
+    expect(stock()).toBe(1);
+    expect(db.rows('notifications').at(-1)!.body).toContain('No new payment screenshot');
+  });
+
   it('uses each merchant\'s own hours', async () => {
     const quick = bankOrder('M6', 7);
     const slow = bankOrder('M', 7);

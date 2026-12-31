@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyError, FastifyInstance, FastifyRequest } from 'fastify';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import type { BotState } from '@app/shared';
@@ -6,8 +6,9 @@ import { serialize } from '../lib/keyed-queue';
 import { logger } from '../lib/logger';
 import { notify } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
-import { tooMany } from '../lib/too-many';
-import { fallbackText, ORDER_FLOW_STATES, runOrchestrator } from '../orchestrator/orchestrator';
+import { cut, storable } from '../lib/text';
+import { addressOf, tooMany } from '../lib/too-many';
+import { fallbackText, ORDER_FLOW_STATES, PROOF_CLOSED_NOTE, runOrchestrator } from '../orchestrator/orchestrator';
 import { recordPaymentProof } from '../orchestrator/payment-service';
 import type { NormalizedMessage } from '../whatsapp/types';
 import { hostOf, markSeen, openShop, siteFor, type Shop, type Site } from './access';
@@ -39,10 +40,12 @@ const NO_NAME = 'Website visitor';
 const NOTHING_OWED = 'Abhi koi order payment ke intezar mein nahi hai.';
 const OWNER_WILL_REPLY = 'Shukriya! Baqi baat malik khud karenge, thodi dair mein yahin reply aayega.';
 
+/** What is written to the database: without what it refuses, which would fail again at every "Dobara bhejein". */
+const Text = z.string().transform(storable).pipe(z.string().trim().min(1).max(1000));
 const Incoming = z.object({
   id: z.string().regex(/^[\w-]{8,64}$/),
   after: z.string().datetime({ offset: true }).optional(),
-  text: z.string().trim().min(1).max(1000),
+  text: Text,
   /** Set when a reply button was tapped; `text` is then its title. */
   buttonId: z.string().max(200).optional(),
 });
@@ -50,7 +53,15 @@ const After = Incoming.pick({ after: true });
 /** A payment screenshot. The chat box makes every picture a JPEG of at most 1600 pixels first, so anything else is not from it. */
 const MAX_PROOF_BYTES = 2 * 1024 * 1024;
 const Proof = Incoming.pick({ id: true, after: true }).extend({ image: z.string().min(100).max(Math.ceil(MAX_PROOF_BYTES / 3) * 4) });
-const isJpeg = (b: Buffer): boolean => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+/** A JPEG whose parts lead to a picture with a size. The first bytes alone would let any file be filed as somebody's payment. */
+export function isJpeg(b: Buffer): boolean {
+  if (b.length < 4 || b.readUInt16BE(0) !== 0xffd8) return false;
+  for (let i = 2; i + 9 <= b.length && b[i] === 0xff; i += 2 + b.readUInt16BE(i + 2)) {
+    const part = b[i + 1]!;
+    if (part >= 0xc0 && part <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(part)) return b.readUInt16BE(i + 5) > 0 && b.readUInt16BE(i + 7) > 0;
+  }
+  return false;
+}
 const KEY_RE = /^[0-9a-f]{64}$/;
 
 interface Chat { id: string; customer_id: string; status: string; current_state: string; context: Record<string, unknown> | null; customers: { is_blocked: boolean | null } | null }
@@ -76,7 +87,7 @@ async function newChat(db: SupabaseClient, merchantId: string, customerId: strin
 
 /** A visitor's first message. Null when no new chat may start; chats already open are never cut off. */
 async function startChat(db: SupabaseClient, shop: Shop, site: Site | null, waId: string, ip: string): Promise<Chat | null> {
-  if (tooMany(`new:${shop.merchantId}:${ip}`, LIMITS.newChatsPerHour, HOUR)) return null;
+  if (tooMany(`new:${shop.merchantId}:${addressOf(ip)}`, LIMITS.newChatsPerHour, HOUR)) return null;
   const customer = await db.from('customers').insert({ merchant_id: shop.merchantId, wa_id: waId, name: NO_NAME }).select('id').single();
   if (customer.error) throw new Error(`website visitor not created: ${customer.error.message}`);
   return newChat(db, shop.merchantId, customer.data.id as string, site);
@@ -86,8 +97,10 @@ interface Answer {
   messages: WebMessage[];
   /** The owner has this chat: the chat box then asks for news more often. */
   live: boolean;
-  /** An order of this visitor waits for its payment screenshot: the chat box shows the button to send one. */
-  proof?: boolean;
+  /** The number of the order that waits for its payment screenshot: the chat box shows the button to send one, and for which. */
+  proof?: string | false;
+  /** The message was not taken, and can be sent again in a moment. */
+  again?: true;
 }
 /** A line for this visitor only: it is not part of the chat and not saved. */
 const aside = (text: string): Answer => ({ messages: [{ id: `aside-${Date.now()}`, at: '', from: 'shop', text }], live: false });
@@ -101,7 +114,7 @@ async function owedOrder(db: SupabaseClient, chat: Chat): Promise<{ id: string; 
 
 async function answerFor(db: SupabaseClient, chat: Chat, after?: string): Promise<Answer> {
   const [messages, owed] = await Promise.all([readChat(db, chat.id, after), owedOrder(db, chat)]);
-  return { messages, live: chat.status === 'human_takeover', proof: !!owed };
+  return { messages, live: chat.status === 'human_takeover', proof: owed?.order_number ?? false };
 }
 
 export async function webChatRoutes(app: FastifyInstance): Promise<void> {
@@ -113,9 +126,17 @@ export async function webChatRoutes(app: FastifyInstance): Promise<void> {
   // The browser says which website the page is on. Any other website is refused, so a copied line does nothing there.
   app.addHook('onRequest', async (req, reply) => {
     const { origin } = req.headers;
+    // On a refusal too, or the browser hides it from the chat box, which then could not say that the chat is closed.
+    if (origin) reply.headers({ 'access-control-allow-origin': origin, vary: 'Origin, x-visitor, x-site', 'cache-control': 'no-store', 'access-control-allow-headers': 'content-type, x-visitor, x-site', 'access-control-max-age': '600' });
+    if (req.method === 'OPTIONS') return; // answered below, with nothing about the shop
     const shop = await openShop(db, shopId(req));
     if (!origin || !shop || siteOf(req, shop) === undefined) return reply.code(403).send({ error: 'not_allowed_here' });
-    reply.headers({ 'access-control-allow-origin': origin, vary: 'Origin', 'access-control-allow-headers': 'content-type, x-visitor, x-site', 'access-control-max-age': '600' });
+  });
+  // A visitor is told that it failed, never the database's own words. What they did wrong themselves keeps its answer.
+  app.setErrorHandler((err: FastifyError, req, reply) => {
+    if ((err.statusCode ?? 500) < 500) throw err;
+    req.log.error({ err }, 'website chat failed');
+    return reply.code(500).send({ error: 'failed' });
   });
   const base = '/api/v1/web-chat/:shop';
   app.options(base, async (_req, reply) => reply.code(204).send());
@@ -188,17 +209,22 @@ async function proof(db: SupabaseClient, shop: Shop, site: Site | null, waId: st
   }
   if (tooMany(`proof:${chat.id}`, LIMITS.screenshotsPerDay, DAY)) return aside(NOT_NOW);
   // A failure is a 500, and the chat box offers to send the same picture again.
-  if (!(await recordPaymentProof(db, merchantId, owed.id, { buffer: picture, mimeType: 'image/jpeg' }, pay))) throw new Error('website payment screenshot not saved');
+  const filed = await recordPaymentProof(db, merchantId, owed.id, { buffer: picture, mimeType: 'image/jpeg' }, pay);
+  if (!filed) throw new Error('website payment screenshot not saved');
   const row = { conversation_id: chat.id, merchant_id: merchantId };
   await db.from('messages').insert({ ...row, direction: 'inbound', sender: 'customer', type: 'image', raw_type: 'image', body: 'Payment screenshot', wa_message_id: messageId, status: 'delivered' });
-  await db.from('messages').insert({ ...row, direction: 'outbound', sender: 'bot', type: 'text', body: fallbackText({ kind: 'payment_received' }), status: 'sent' });
+  if (filed === 'closed') {
+    await handToOwner(db, merchantId, chat, PROOF_CLOSED_NOTE(owed.order_number));
+    return answerFor(db, (await chatOf(db, merchantId, waId, site)) ?? chat, msg.after);
+  }
+  await db.from('messages').insert({ ...row, direction: 'outbound', sender: 'bot', type: 'text', body: `Order ${owed.order_number}: ${fallbackText({ kind: 'payment_received' })}`, status: 'sent' });
   await db.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', chat.id);
   return answerFor(db, chat, msg.after);
 }
 
 const nameIn = (chat: Chat): string | null => {
   const name = (chat.context?.delivery as { name?: unknown } | undefined)?.name;
-  return typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : null;
+  return typeof name === 'string' && name.trim() ? cut(name.trim(), 80) : null;
 };
 
 async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: string, ip: string, msg: z.infer<typeof Incoming>): Promise<Answer> {
@@ -215,19 +241,21 @@ async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: str
   // `wa_message_id` is unique across every shop and this id is the browser's own, so the chat is part of it.
   const messageId = `web:${chat.id}:${msg.id}`;
   const at = rows.findIndex((m) => m.wa_message_id === messageId);
-  const answered = at >= 0 && rows.slice(0, at).some((m) => m.direction === 'outbound');
+  // Every message is answered before the next one is taken, so what follows an answered one is the answer. A later answer is to a later message.
+  const answered = at > 0 && rows[at - 1]!.direction === 'outbound';
   const type = msg.buttonId ? 'interactive' : 'text';
 
   if (at < 0) {
-    if (since(MINUTE).filter((m) => m.direction === 'inbound').length >= LIMITS.messagesPerMinute) return aside(SLOW_DOWN);
-    if (bot && tooMany(`answer:${merchantId}:${ip}`, LIMITS.answersPerAddressPerDay, DAY)) return aside(NOT_NOW);
+    if (since(MINUTE).filter((m) => m.direction === 'inbound').length >= LIMITS.messagesPerMinute) return { ...aside(SLOW_DOWN), again: true };
+    if (bot && tooMany(`answer:${merchantId}:${addressOf(ip)}`, LIMITS.answersPerAddressPerDay, DAY)) return aside(NOT_NOW);
     const saved = await db.from('messages').insert({ conversation_id: chat.id, merchant_id: merchantId, direction: 'inbound', sender: 'customer', type, raw_type: type, body: msg.text, wa_message_id: messageId, status: 'delivered' });
     if (saved.error) throw new Error(`website message not saved: ${saved.error.message}`);
     await db.from('conversations').update({ last_message_at: new Date().toISOString(), window_expires_at: new Date(Date.now() + DAY).toISOString() }).eq('id', chat.id);
   }
 
   if (!answered) { // sent again with no answer yet: the server stopped, or failed, in the middle of the first try
-    if (bot && since(DAY).filter((m) => m.sender === 'bot').length >= LIMITS.answersPerDay) {
+    const released = Date.parse(String(chat.context?.releasedAt ?? '')) || 0; // after "Hand back" the day's answers start again
+    if (bot && since(DAY).filter((m) => m.sender === 'bot' && Date.parse(m.created_at) > released).length >= LIMITS.answersPerDay) {
       await handToOwner(db, merchantId, chat, `A website visitor has had ${LIMITS.answersPerDay} answers from the bot today, so the bot handed this chat to you.`);
     // Sent again, it was counted the first time. An order being placed is finished even with no messages left, as on WhatsApp.
     } else if (bot && at < 0 && !(await takeMessage(db, merchantId)) && !ORDER_FLOW_STATES.includes(chat.current_state as BotState)) {

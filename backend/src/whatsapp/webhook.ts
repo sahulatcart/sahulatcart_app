@@ -11,7 +11,7 @@ import { parseAccountEvents, parseWebhook } from './parse';
 import { handleAccountEvent } from './account-events';
 import { downloadWhatsAppMedia } from './media';
 import { getLlmClient } from '../llm';
-import { runOrchestrator } from '../orchestrator/orchestrator';
+import { NotRead, runOrchestrator } from '../orchestrator/orchestrator';
 import { serialize } from '../lib/keyed-queue';
 import { handleConnectHandshake } from './connect';
 import { bumpUsage, chargeLlmCall, DEFAULT_LLM_DAILY_CAP, withLlmBudget } from '../lib/usage';
@@ -78,6 +78,7 @@ function inBuyerQueue(db: SupabaseClient, id: string, merchantId: string, buyer:
       (e: unknown) => {
         const err = e instanceof Error ? e.message : String(e);
         logger.error({ err, eventId: id }, `${what} failed`);
+        if (e instanceof NotRead) return; // nothing was said yet: left as received, so the replay sweeper runs it again in a few minutes
         return mark({ status: 'error', error: err.slice(0, 500) });
       }
     )

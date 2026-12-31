@@ -24,8 +24,12 @@ describe('orderDetails', () => {
   ])('asked for them: %s', (text, number, phone) => { expect(orderDetails(text, true)).toMatchObject({ number, phone }); });
 
   it.each(['2500 mein de do', 'polo 2500 ka hai?', 'polo order karna hai 2500 mein de do', 'kitne ka hai 1500 wala', 'Rs 3000 discount', '0421234567', '0300123', '0300 123456', '2500 wala polo order karna hai', 'mujhe 150 polo ka order dena hai', 'salam'])('not an order number, even then: %s', (text) => {
-    expect(orderDetails(text, true)).toEqual({ number: null, named: false, phone: null });
+    expect(orderDetails(text, true)).toMatchObject({ number: null, named: false, phone: null });
   });
+
+  it.each([
+    ['۰۳۰۰-۱۲۳۴۵۶۷', false], ['SC-1042 0300-1234567', false], ['ye raha: 0300-1234567', true], ['0300-1234567, kapra phata hua nikla hai', true], ['SC-1042 cancel kar do, number 0300-1234567', true],
+  ])('says whether there is more to read: %s', (text, more) => { expect(orderDetails(text, true)).toMatchObject({ phone: P, more }); });
 
   it('a bare number counts only when it was asked for', () => {
     expect(orderDetails('1042', false).number).toBeNull();

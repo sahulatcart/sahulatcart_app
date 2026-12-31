@@ -68,9 +68,6 @@ export function replySpecToPrompt(spec: ComposedSpec, ctx: ComposeContext): stri
     case 'hold':
       s = `Politely decline to lower the price further on "${spec.productName}"; restate Rs ${spec.priceRupees} as the price. Stay friendly, no pressure. Name this exact figure.` + qty(spec);
       break;
-    case 'upsell':
-      s = `Their order is confirmed. Casually suggest adding "${spec.productName}" for exactly Rs ${spec.priceRupees} — it would ship together with their order. One light, no-pressure line; name this exact figure.`;
-      break;
   }
   return persona + s + historyBlock(ctx.history);
 }

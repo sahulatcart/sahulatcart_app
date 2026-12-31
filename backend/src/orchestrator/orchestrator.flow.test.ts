@@ -88,12 +88,35 @@ describe('order flow', () => {
     expect(db.rows('negotiations')[0]!.status).toBe('abandoned');
   });
 
-  it('when the last unit sells meanwhile, checkout is cancelled instead of overselling', async () => {
+  it('when the last unit sells meanwhile, nothing is placed', async () => {
     await toPayment();
     db.rows('products')[0]!.stock = 0;
+    expect(await say('COD')).toContain('Coffee Mug ab stock mein khatam ho gaya hai. Is liye order place nahi hua');
+    expect(db.rows('orders')).toHaveLength(0);
+    expect(db.rows('payments')).toHaveLength(0);
+  });
+
+  it('when it sells in the very moment of the yes, checkout is cancelled instead of overselling', async () => {
+    await toPayment();
+    const reserve = db.rpcs.reserve_stock!;
+    db.rpcs.reserve_stock = (a) => { db.rows('products')[0]!.stock = 0; return reserve(a); };
     expect(await say('COD')).toContain('stock mein khatam');
     expect(order().status).toBe('cancelled');
     expect(db.rows('payments')).toHaveLength(0);
+  });
+
+  it('of two items, only the one that is gone leaves the order, which is read back again; the address is kept', async () => {
+    addCap();
+    await toPayment();
+    await say('cap bhi', { ...buy, productQuery: 'cap' });
+    await say('haan', buy);
+    expect(db.rows('order_items').map((i) => i.name_snapshot).sort()).toEqual(['Cap', 'Coffee Mug']);
+    db.rows('products').find((p) => p.id === 'cap')!.is_active = false; // switched off by the merchant
+    const back = await say('COD');
+    expect(back).toMatch(/Cap ab stock mein khatam ho gaya hai\. Baqi order ye hai:[^]*Coffee Mug x1[^]*Total: Rs 950/);
+    expect(back).not.toContain('Cap x1');
+    expect(order().status).toBe('draft');
+    expect(await say('COD')).toContain('Order SC-1001 confirm');
   });
 
   it('refuses an area the merchant does not serve, then accepts another address', async () => {
@@ -772,7 +795,7 @@ describe('thanks or "received" gets a thank-you, never "kaunsa product chahiye?"
   it('after the add-on suggestion, "G received" does not buy the add-on', async () => {
     addCap();
     await toPayment();
-    expect(await say('cash on delivery')).toContain('Cap bhi le lein'); // the suggestion follows the confirmation
+    expect(await say('cash on delivery')).toContain('Cap bhi hai, sirf Rs 300'); // the suggestion follows the confirmation
     const reads = h.reads;
     thanked(await say('G received', buy));
     expect(h.reads).toBe(reads);

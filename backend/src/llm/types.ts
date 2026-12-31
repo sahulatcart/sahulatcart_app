@@ -35,7 +35,7 @@ export type ReplySpec =
  */
 export const TEMPLATE_ONLY_KINDS = [
   'bank_await', 'payment_received', 'handoff',
-  'clarify', 'not_found', 'choose_product', 'out_of_stock', 'limited_stock', 'order_status',
+  'clarify', 'not_found', 'choose_product', 'out_of_stock', 'limited_stock', 'order_status', 'upsell',
 ] as const;
 /** The reply kinds that actually go to the LLM. */
 export type ComposedSpec = Exclude<ReplySpec, { kind: (typeof TEMPLATE_ONLY_KINDS)[number] }>;

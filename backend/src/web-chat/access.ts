@@ -44,7 +44,8 @@ export interface Shop { merchantId: string; name: string; sites: Site[] }
 const SHOP_TTL_MS = 30_000;
 const shops = new Map<string, { until: number; shop: Shop | null }>();
 const seen = new Map<string, number>(); // when last_seen_at of a website was last written
-export const forgetShops = (): void => { shops.clear(); seen.clear(); };
+let changes = 0;
+export const forgetShops = (): void => { changes += 1; shops.clear(); seen.clear(); };
 
 /** "https://www.shop.pk/" and "shop.pk" are one website. Empty when it is no address at all. */
 export function hostOf(site: string): string {
@@ -88,6 +89,7 @@ export async function canRead(db: SupabaseClient, merchantId: string, site: stri
 export async function openShop(db: SupabaseClient, id: string): Promise<Shop | null> {
   const kept = shops.get(id);
   if (kept && kept.until > Date.now()) return kept.shop;
+  const before = changes;
   const access = await websiteAccess(db);
   const merchant = openFor(access, id) ? await db.from('merchants').select('business_name, status, settings').eq('id', id).maybeSingle() : { data: null, error: null };
   if (merchant.error) throw new Error(`website chat lookup failed: ${merchant.error.message}`);
@@ -95,6 +97,6 @@ export async function openShop(db: SupabaseClient, id: string): Promise<Shop | n
   const on = !!m && m.status !== 'suspended' && m.settings?.botEnabled !== false && m.settings?.websiteChat?.enabled === true && !isUnpaid(await getSubscription(db, id));
   const shop = on ? { merchantId: id, name: m.business_name ?? 'Shop', sites: await sitesOf(db, id) } : null;
   if (shops.size > 1000) shops.clear(); // ids come from outside: made-up ones must not fill the memory
-  shops.set(id, { until: Date.now() + SHOP_TTL_MS, shop });
+  if (before === changes) shops.set(id, { until: Date.now() + SHOP_TTL_MS, shop }); // switched while we were reading: this answer may be the old one
   return shop;
 }

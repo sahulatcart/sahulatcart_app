@@ -12,7 +12,8 @@ import { h, resetMocks, type Script } from '../test-support/flow-mocks';
 import { forgetShops } from './access';
 import type { WebMessage } from './channel';
 import { websiteMessages } from './messages';
-import { LIMITS } from './routes';
+import * as R from './routes';
+const { LIMITS } = R; const isJpeg = (R as any).isJpeg ?? (() => true);
 
 const db = new FakeDb();
 vi.mock('../llm', async (orig) => (await import('../test-support/flow-mocks')).llm(await orig<typeof import('../llm')>()));
@@ -26,6 +27,8 @@ const OTHER = '22222222-2222-4222-8222-222222222222';
 const SITE = 'https://www.ali.pk';
 const KEY = 'a'.repeat(64);
 const OWNER = { authorization: 'Bearer jwt.owner.sig' };
+/** The start of a real JPEG: 640 by 480 pixels. */
+const PICTURE = Buffer.concat([Buffer.from('ffd8ffe000104a46494600010100000100010000ffc0001108', 'hex'), Buffer.from([1, 224, 2, 128]), Buffer.alloc(200, 7)]);
 const ADDRESS = { name: 'Ahmed', address: 'House 5', area: 'Johar Town', city: 'Lahore' };
 
 let app: FastifyInstance;
@@ -103,6 +106,10 @@ describe('who may use it', () => {
     }
     for (const origin of ['https://copycat.pk', 'https://ali.pk.copycat.pk', 'null', '']) expect((await icon(ALI, origin)).statusCode).toBe(403);
     expect((await icon('constructor')).statusCode).toBe(403);
+    // The browser shows a page a refusal only with these; without them the chat box could not say that the chat is closed.
+    expect((await icon(ALI, 'https://copycat.pk')).headers['access-control-allow-origin']).toBe('https://copycat.pk');
+    founders({ on: false, shops: [] });
+    expect((await app.inject({ method: 'OPTIONS', url: `/api/v1/web-chat/${ALI}/messages`, headers: { origin: SITE } })).statusCode).toBe(204);
   });
 
   it.each([
@@ -147,6 +154,34 @@ describe('an order from the website', () => {
     expect(db.rows('orders')[0]).toMatchObject({ status: 'confirmed', payment_method: 'cod', delivery_phone: '923017654321', total: 270000 });
     expect(db.rows('products')[0]!.stock).toBe(4);
     expect(db.rows('conversations')[0]).toMatchObject({ channel: 'website', merchant_id: ALI });
+  });
+
+  it.each(['3017654321', '۰۳۰۱۷۶۵۴۳۲۱', '+92 301 7654321'])('takes the mobile number as %s, and says when it is not one', async (typed) => {
+    await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' });
+    await say('theek hai', { kind: 'shopping', shop: 'order' });
+    expect((await say('Ahmed, House 5, Johar Town Lahore, 0301-765', { kind: 'shopping', delivery: { ...ADDRESS, phone: '0301-765' } })).text).toBe('Ye mobile number sahi nahi lag raha. Pakistani number bhej dein, jaise 0300 1234567.');
+    expect((await say(typed, { kind: 'shopping', delivery: { phone: typed } })).text).toContain('Mobile: 0301 7654321');
+  });
+
+  it('a corrected address with a wrong number does not leave the old address to be confirmed', async () => {
+    await readBack();
+    expect((await say('address House 9, Model Town aur number 12345', { kind: 'shopping', delivery: { address: 'House 9', area: 'Model Town', phone: '12345' } })).text).toContain('sahi nahi lag raha');
+    await say('ok');
+    expect(db.rows('orders')).toHaveLength(0);
+    expect((await say('0301-7654321', { kind: 'shopping', delivery: { phone: '0301-7654321' } })).text).toMatch(/House 9, Model Town/);
+  });
+
+  it('after the owner hands the chat back, a yes to what the owner offered does not place the order at the bot’s price', async () => {
+    await readBack();
+    const chat = db.rows('conversations')[0]!;
+    const act = (what: string) => { tick(); return app.inject({ method: 'POST', url: `/api/v1/admin/conversations/${chat.id}/${what}`, headers: OWNER, payload: { text: 'Main 2000 mein de deta hoon. Theek hai?' } }); };
+    await act('takeover');
+    await act('send');
+    await say('haan');
+    await act('release');
+    expect((await say('ok')).text).toContain('Total: Rs 2700');
+    expect(db.rows('orders')[0]!.status).toBe('draft');
+    expect((await say('haan')).text).toContain('SC-1001 confirm');
   });
 
   it('a corrected mobile number is read back again before anything is placed, with a yes or with a payment method', async () => {
@@ -212,7 +247,7 @@ describe('an order from the website', () => {
 });
 
 describe('paying in advance', () => {
-  const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7)]).toString('base64');
+  const JPEG = PICTURE.toString('base64');
   const picture = (image = JPEG, o: { key?: string; origin?: string; id?: string } = {}) => {
     tick();
     return app.inject({ method: 'POST', url: `/api/v1/web-chat/${ALI}/proof`, headers: { origin: o.origin ?? SITE, 'x-visitor': o.key ?? key }, payload: { id: o.id ?? `picture-${++seq}`, image } });
@@ -238,12 +273,12 @@ describe('paying in advance', () => {
     const details = await toBank();
     expect(details.text).toMatch(/Meezan Bank[^]*0101-555[^]*screenshot/);
     expect(order()).toMatchObject({ status: 'awaiting_payment', payment_method: 'bank_transfer' });
-    expect((await read()).json().proof).toBe(true);
+    expect((await read()).json().proof).toBe('SC-1001');
 
     h.reads = 0;
     const r = await picture();
     expect(r.statusCode).toBe(200);
-    expect(r.json().messages.slice(-2).map((m: WebMessage) => [m.from, m.text])).toEqual([['visitor', 'Payment screenshot'], ['shop', 'Screenshot mil gaya, verify kar ke abhi confirm karte hain.']]);
+    expect(r.json().messages.slice(-2).map((m: WebMessage) => [m.from, m.text])).toEqual([['visitor', 'Payment screenshot'], ['shop', 'Order SC-1001: Screenshot mil gaya, verify kar ke abhi confirm karte hain.']]);
     expect(r.json().proof).toBe(false); // arrived: nothing more to send
     expect(h.reads).toBe(0);
     expect(uploads.filter((u) => u.type === 'image/jpeg')).toHaveLength(1);
@@ -264,7 +299,7 @@ describe('paying in advance', () => {
     expect((await picture()).json().messages[0].text).toContain('koi order payment ke intezar mein nahi');
     after = undefined;
     await toBank();
-    for (const bad of [Buffer.from('<html><script>alert(1)</script>'.padEnd(200)).toString('base64'), Buffer.from('%PDF-1.4'.padEnd(200)).toString('base64'), 'x']) expect((await picture(bad)).statusCode).toBe(400);
+    for (const bad of [Buffer.from('<html><script>alert(1)</script>'.padEnd(200)).toString('base64'), Buffer.from('%PDF-1.4'.padEnd(200)).toString('base64'), Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('<html>'.padEnd(200))]).toString('base64'), 'x']) expect((await picture(bad)).statusCode).toBe(400);
     expect((await picture(JPEG, { origin: 'https://copycat.pk' })).statusCode).toBe(403);
     expect((await picture(JPEG, { key: 'b'.repeat(64) })).json().messages[0].text).toContain('koi order'); // another visitor
     expect(db.rows('payment_claims')).toHaveLength(0);
@@ -278,7 +313,7 @@ describe('paying in advance', () => {
     after = undefined;
     const details = await toBank();
     expect(details.text).toContain('0101-555');
-    expect((await picture()).json().proof).toBe(true); // one more to go
+    expect((await picture()).json().proof).toBe('SC-1001'); // the newer one's arrived: one more to go
     expect((await picture()).json().proof).toBe(false);
     expect(db.rows('orders').filter((o) => o.payment_status === 'claimed')).toHaveLength(2);
   });
@@ -308,7 +343,75 @@ describe('paying in advance', () => {
     await picture();
     expect((await owner(`/orders/${order().id}/payment/reject`)).statusCode).toBe(200);
     expect(order().status).toBe('awaiting_payment');
-    expect((await read()).json().proof).toBe(true);
+    expect((await read()).json().proof).toBe('SC-1001');
+  });
+
+  it('a screenshot sent while the bot’s Cash on Delivery question is open stops the switch', async () => {
+    await toBank();
+    expect((await say('COD kar dein', { kind: 'order', payment: 'cod' })).text).toContain('Cash on Delivery par kar doon');
+    await picture();
+    expect((await say('haan', {})).text).toContain('Screenshot mil chuka hai');
+    expect(order()).toMatchObject({ status: 'awaiting_payment', payment_method: 'bank_transfer', payment_status: 'claimed' });
+    expect((await owner(`/orders/${order().id}/payment/verify`)).statusCode).toBe(200);
+  });
+
+  it('a screenshot that arrives just as the owner cancels is not "being verified": the owner hears of it', async () => {
+    await toBank();
+    const { from } = db.storage as unknown as { from: (b: string) => { upload: (...a: unknown[]) => Promise<unknown> } };
+    db.storage = { from: (b: string) => ({ ...from(b), upload: async (...a: unknown[]) => { order().status = 'cancelled'; return from(b).upload(...a); } }) } as unknown as typeof db.storage;
+    expect((await picture()).json().messages.at(-1).text).toContain('malik');
+    expect(order().payment_status).toBe('unpaid');
+    expect(db.rows('payment_claims')[0]!.status).toBe('rejected');
+    expect(db.rows('notifications').at(-1)!.body).toContain('check whether the customer has paid');
+  });
+
+  it('an order cancelled after its screenshot leaves no "payment to check"', async () => {
+    await toBank();
+    await picture();
+    const toCheck = async () => (await app.inject({ method: 'GET', url: '/api/v1/admin/dashboard', headers: OWNER })).json();
+    expect(await toCheck()).toMatchObject({ pendingPayments: 1, queue: { payments: [{ order_number: 'SC-1001' }] } });
+    await owner(`/orders/${order().id}/cancel`);
+    expect(order().status).toBe('cancelled');
+    expect(await toCheck()).toMatchObject({ pendingPayments: 0, queue: { payments: [] } });
+  });
+
+  it('the account is shown again when the message with it was lost, when the status is asked, and on request', async () => {
+    const back = await readBack();
+    const yes = { id: 'the-same-yes', text: 'Bank Transfer', buttonId: back.buttons![1]!.id };
+    db.broken.add('insert messages');
+    db.rows('messages'); // the visitor's own message is saved, the answer is not
+    const { client } = db;
+    let inserts = 0;
+    const real = client.from.bind(client);
+    db.broken.clear();
+    const spy = vi.spyOn(db, 'from').mockImplementation((table: string) => {
+      if (table !== 'messages') return real(table) as unknown as ReturnType<typeof db.from>;
+      const q = real(table) as unknown as ReturnType<typeof db.from>;
+      const insert = q.insert.bind(q);
+      q.insert = (row) => { if (++inserts === 2) db.broken.add('insert messages'); return insert(row); };
+      return q;
+    });
+    expect((await post(yes)).statusCode).toBe(500);
+    spy.mockRestore();
+    db.broken.clear();
+    expect(order().status).toBe('awaiting_payment');
+    const again = (await post(yes)).json().messages.at(-1) as WebMessage;
+    expect(again.text).toMatch(/SC-1001 payment ke intezar mein[^]*0101-555[^]*Rs 2700/);
+    expect(db.rows('orders')).toHaveLength(1);
+    expect((await say('mera order kahan hai', {})).text).toContain('0101-555');
+    h.reads = 0;
+    expect((await say('account number dobara bhej dein', {})).text).toContain('0101-555');
+    expect(h.reads).toBe(0); // the AI never writes an account number
+  });
+
+  it('the same for a typed yes: it says what became of the order', async () => {
+    await readBack();
+    const chat = db.rows('conversations')[0]!;
+    // Placed, and the server stopped before the answer: the chat still stands at the question.
+    Object.assign(order(), { status: 'confirmed', order_number: 'SC-1001', payment_method: 'cod', placed_at: new Date().toISOString() });
+    expect(chat.current_state).toBe('selecting_payment');
+    expect((await say('cash on delivery', {})).text).toContain('SC-1001 confirm');
+    expect(db.rows('orders')).toHaveLength(1);
   });
 
   it('can be sent while the owner has the chat', async () => {
@@ -512,6 +615,34 @@ describe('support: an order placed somewhere else', () => {
     expect([order.status, db.rows('orders').filter((o) => o.status === 'draft').length]).toEqual(['confirmed', 1]);
   });
 
+  it('a complaint, or a cancel, that comes with the number is heard', async () => {
+    const { p, order } = whatsappOrder();
+    await say('SC-1042 kahan hai', ASKS);
+    expect((await say(`${typed(p)}, kapra phata hua nikla hai, paise wapas chahiye`, { kind: 'order', needsHuman: true })).text).toContain('Malik ko bata diya');
+    expect(note()).toMatch(/kapra phata hua[^]*Order SC-1042/);
+
+    key = 'd'.repeat(64); after = undefined;
+    order.status = 'confirmed';
+    await say('SC-1042 kahan hai', ASKS);
+    await say(`cancel kar do, number ${typed(p)}`, { kind: 'order', orderRequest: 'cancel' });
+    expect(note()).toContain('wants to cancel order SC-1042');
+
+    key = 'f'.repeat(64); after = undefined;
+    await say('SC-1042 kahan hai', ASKS);
+    expect((await say(`ye raha ${typed(p)}`, { kind: 'other', reply: 'Shukriya.' })).text).toContain('SC-1042 confirm ho chuka');
+  });
+
+  it('a mobile number asked about too often today is not called wrong', async () => {
+    const { p } = whatsappOrder();
+    for (let i = 0; i <= 10; i++) {
+      key = i.toString(16).repeat(64); after = undefined;
+      if (i < 10) expect((await say(`SC-1042 ${p}`, ASKS)).text).toContain('SC-1042');
+    }
+    expect((await say(`SC-1042 ${p}`, ASKS)).text).toContain('Malik ko bata diya');
+    expect(note()).toContain('asked about 10 times today');
+    expect(note()).not.toContain('do not belong together');
+  });
+
   it('a mobile number written oddly does not become the order number', async () => {
     const { p } = whatsappOrder();
     await say('mera order kahan hai');
@@ -630,6 +761,60 @@ describe('a shop with a clothes website and a shoe website', () => {
   });
 });
 
+describe('when the database does not answer', () => {
+  it.each([
+    ['the chat', 'conversations'], ['the shop', 'merchants'], ['the order being built', 'orders'], ['the delivery areas', 'delivery_zones'], ['the products', 'products'], ['the visitor', 'customers'],
+  ])('%s: nothing is guessed, the visitor can send it again, and hears none of the database’s words', async (_what, table) => {
+    await readBack();
+    const before = JSON.stringify([db.rows('orders'), db.rows('conversations')[0]!.current_state]);
+    const said = db.rows('messages').filter((m) => m.sender === 'bot').length;
+    db.broken.add(`select ${table}`);
+    const r = await post({ id: 'the-same-message', text: 'haan' });
+    expect([r.statusCode, r.json()]).toEqual([500, { error: 'failed' }]);
+    db.broken.clear();
+    expect(JSON.stringify([db.rows('orders'), db.rows('conversations')[0]!.current_state])).toBe(before);
+    expect(db.rows('messages').filter((m) => m.sender === 'bot')).toHaveLength(said);
+    expect((await post({ id: 'the-same-message', text: 'haan' })).json().messages.at(-1).text).toContain('SC-1001 confirm');
+  });
+});
+
+describe('the owner and the bot', () => {
+  it('the owner takes the chat while the AI is thinking: the bot says and does nothing', async () => {
+    await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' });
+    const chat = db.rows('conversations')[0]!;
+    const at = chat.current_state;
+    h.onRead = () => Object.assign(chat, { status: 'human_takeover', current_state: 'handoff', context: { ...chat.context, resume_state: at } });
+    const rows = db.rows('messages').length;
+    await say('theek hai', { kind: 'shopping', shop: 'order' });
+    expect(db.rows('messages')).toHaveLength(rows + 1); // the visitor's own
+    expect(chat).toMatchObject({ status: 'human_takeover', current_state: 'handoff', unread_count: 1, context: { resume_state: at } });
+  });
+
+  it('more than 20 of one product is for the owner: a placed order holds stock, and nobody here has proven who they are', async () => {
+    db.rows('products')[0]!.stock = 500;
+    expect((await say('20 polo chahiye', { kind: 'shopping', shop: 'price', productQuery: 'polo', quantity: 20 })).text).toContain('2500');
+    await say('21 kar dein', { kind: 'shopping', shop: 'order', quantity: 21 });
+    expect(db.rows('conversations')[0]!.status).toBe('human_takeover');
+    expect(db.rows('notifications').at(-1)!.body).toContain('from your website: 21 × Polo Shirt');
+  });
+
+  it('every message that is counted gets an answer, also a second thank-you', async () => {
+    const [first, second] = [await say('shukriya', {}), await say('shukriya', {})];
+    expect(first.text).toContain('Shukriya');
+    expect(second.text).toBe('Ji zaroor 😊');
+  });
+});
+
+describe('what the AI may say', () => {
+  it('a number from the visitor’s own address is not a price', async () => {
+    await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' });
+    await say('theek hai', { kind: 'shopping', shop: 'order' });
+    await say('Ahmed, House 500', { kind: 'shopping', delivery: { name: 'Ahmed', address: 'House 500 Street 2' } });
+    expect((await say('polo ka price?', { kind: 'shopping', reply: 'Ji bilkul, polo ka price Rs 500 hai.' })).text).not.toContain('500 hai');
+    expect((await say('polo ka price?', { kind: 'shopping', reply: 'Ji bilkul, polo Rs 2500 ka hai.' })).text).toContain('2500');
+  });
+});
+
 describe('one visitor, one chat', () => {
   const salam: Script = { kind: 'greeting', reply: 'Walaikum salam!' };
 
@@ -659,6 +844,19 @@ describe('one visitor, one chat', () => {
     expect(h.reads).toBe(1);
   });
 
+  it('also when a later message was answered in between', async () => {
+    db.broken.add('select products');
+    expect((await post({ id: 'first-message', text: 'polo hai?' })).statusCode).toBe(500);
+    db.broken.clear();
+    h.next = { kind: 'other', reply: 'Doosra.' };
+    await post({ id: 'second-message', text: 'salam' });
+    h.next = { kind: 'other', reply: 'Pehla.' };
+    expect((await post({ id: 'first-message', text: 'polo hai?' })).json().messages.at(-1).text).toBe('Pehla.');
+    h.reads = 0;
+    await post({ id: 'second-message', text: 'salam' }); // that one was answered
+    expect(h.reads).toBe(0);
+  });
+
   it('answers a message whose first try died before the reply', async () => {
     await say('salam', salam);
     db.add('messages', { conversation_id: db.rows('conversations')[0]!.id, merchant_id: ALI, direction: 'inbound', sender: 'customer', type: 'text', body: 'polo kitne ki hai', wa_message_id: `web:${db.rows('conversations')[0]!.id}:cut-off-1` });
@@ -685,6 +883,25 @@ describe('limits', () => {
     expect((await say('jaldi', chatter)).text).toContain('Thoda ruk kar');
     expect(h.reads).toBe(0);
     expect(db.rows('messages').some((m) => m.body === 'jaldi')).toBe(false);
+  });
+
+  it('a message that came too fast can be sent again', async () => {
+    await say('salam', chatter);
+    old(LIMITS.messagesPerMinute, { direction: 'inbound', sender: 'customer' });
+    expect((await post({ text: 'jaldi' })).json().again).toBe(true);
+    expect((await read()).json().again).toBeUndefined();
+  });
+
+  it('after "Hand back" the day’s answers start again, also once an order is finished', async () => {
+    await say('salam', chatter);
+    old(LIMITS.answersPerDay, { direction: 'outbound', sender: 'bot' });
+    await say('aur?', chatter);
+    tick();
+    await app.inject({ method: 'POST', url: `/api/v1/admin/conversations/${db.rows('conversations')[0]!.id}/release`, headers: OWNER });
+    expect((await say('polo?', chatter)).text).toBe('Ji.');
+    const back = await readBack();
+    await say('Confirm', {}, { buttonId: back.buttons![0]!.id });
+    expect((await say('aur?', chatter)).text).toBe('Ji.');
   });
 
   it('gives the chat to the owner after the day’s answers', async () => {
@@ -773,6 +990,32 @@ describe('limits', () => {
     expect(db.rows('conversations')).toHaveLength(LIMITS.newChatsPerHour);
     expect((await from(500)).json().messages[0].text).toContain('Maazrat');
     expect(db.rows('conversations')).toHaveLength(LIMITS.newChatsPerHour);
+  });
+
+  it('nor a whole block of IPv6 addresses, which one home can use one after the other', async () => {
+    h.next = chatter;
+    const from = (n: number) => post({ text: 'salam' }, { key: `5${n.toString(16).padStart(63, '0')}`, ip: `2001:db8:7:9:${n.toString(16)}::1` });
+    for (let n = 1; n <= LIMITS.newChatsPerHour; n++) await from(n);
+    expect((await from(500)).json().messages[0].text).toContain('Maazrat');
+    expect(db.rows('conversations')).toHaveLength(LIMITS.newChatsPerHour);
+  });
+
+  it('text the database would refuse is stored without it', async () => {
+    await say(`salam\0 \ud83d ${'x'.repeat(20)}`, chatter);
+    expect(db.rows('messages')[0]!.body).toBe(`salam  ${'x'.repeat(20)}`);
+    expect((await post({ text: '\0' })).statusCode).toBe(400);
+  });
+
+  it('a picture is a picture only with a size', () => {
+    expect(isJpeg(PICTURE)).toBe(true);
+    expect(isJpeg(PICTURE.subarray(0, 24))).toBe(false);
+    expect(isJpeg(Buffer.alloc(0))).toBe(false);
+  });
+
+  it('no cache keeps a chat', async () => {
+    await say('salam', chatter);
+    const r = await read();
+    expect([r.headers['cache-control'], r.headers.vary]).toEqual(['no-store', 'Origin, x-visitor, x-site']);
   });
 
   it('visitors do not share the portal’s request limit', () => {

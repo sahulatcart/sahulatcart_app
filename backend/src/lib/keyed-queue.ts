@@ -12,5 +12,16 @@ export function serialize(key: string, task: () => Promise<void>): Promise<void>
   return run;
 }
 
+/**
+ * For a route that reads a shop's settings and writes all of them back: one save at a time per shop, or the
+ * second would undo the first. In-process too.
+ */
+export const oneSaveAtATime = <Req extends { merchantCtx?: { merchantId: string } }, Reply>(route: (req: Req, reply: Reply) => Promise<unknown>) =>
+  async (req: Req, reply: Reply): Promise<unknown> => {
+    let answer: unknown;
+    await serialize(`settings:${req.merchantCtx!.merchantId}`, async () => { answer = await route(req, reply); });
+    return answer;
+  };
+
 /** Keys with work queued or running (for tests and diagnostics). */
 export const pendingKeys = (): number => tails.size;

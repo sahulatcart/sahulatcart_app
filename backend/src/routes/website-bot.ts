@@ -1,19 +1,20 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { WEBSITE_PACK_MESSAGES, WEBSITES_PER_SHOP } from '@app/shared';
-import { loadConfig } from '../config';
+import { loadConfig, portalOrigin } from '../config';
 import { forbid, isManager, requireMerchant } from '../lib/auth';
 import { isReportDays, loadWebsiteReport } from '../lib/analytics';
 import { getSubscription, isUnpaid } from '../lib/billing';
 import { notifyPlatform } from '../lib/notify';
+import { oneSaveAtATime } from '../lib/keyed-queue';
 import { getServiceClient } from '../lib/supabase';
 import { normalizeWebsite } from '../lib/website';
 import { forgetShops, hostOf, openFor, sitesOf, viewFor, websiteAccess } from '../web-chat/access';
 import { websiteMessages } from '../web-chat/messages';
 
-/** Pages on these belong to many sellers at once and cannot hold our line. */
-const NOT_OWN_SITE = /(^|\.)(facebook\.com|fb\.com|instagram\.com|tiktok\.com|youtube\.com|wa\.me|daraz\.pk|sites\.google\.com)$/;
+/** Pages on these belong to many people at once and cannot hold our line; the last is our own. */
+const NOT_OWN_SITE = /(^|\.)((facebook|fb|instagram|tiktok|youtube|whatsapp|twitter|x|linkedin|pinterest|snapchat|threads|telegram)\.(com|net|org|me)|youtu\.be|wa\.me|t\.me|linktr\.ee|sites\.google\.com|(daraz|olx|amazon|aliexpress|alibaba|ebay|etsy)(\.[a-z]{2,3}){1,2}|sahulatcart\.com)$/;
 
 const Name = z.object({ name: z.string().trim().max(80) });
 const SoldOn = z.object({ ids: z.array(z.string().uuid()).min(1).max(5000), on: z.boolean() });
@@ -25,7 +26,7 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/v1/admin/website-bot', async (req) => state(db, req.merchantCtx!.merchantId));
 
-  app.put('/api/v1/admin/website-bot', async (req, reply) => {
+  app.put('/api/v1/admin/website-bot', oneSaveAtATime(async (req: FastifyRequest, reply: FastifyReply) => {
     const c = req.merchantCtx!;
     const refuse = (status: number, code: string, message: string) => reply.code(status).send({ error: { code, message } });
     if (!isManager(c)) return refuse(403, 'FORBIDDEN', 'Owner or manager only');
@@ -36,7 +37,7 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
     const links = b.sites.map(normalizeWebsite);
     if (links.some((l) => !l)) return refuse(400, 'BAD', 'Enter the address of your website, for example shop.pk');
     const hosts = [...new Set((links as string[]).map(hostOf))];
-    if (hosts.some((h) => NOT_OWN_SITE.test(h))) return refuse(400, 'BAD', 'The bot needs your own website. A Facebook, Instagram, TikTok or Daraz page cannot have it.');
+    if (hosts.some((h) => NOT_OWN_SITE.test(h) || h === hostOf(portalOrigin()))) return refuse(400, 'BAD', 'The bot needs your own website. A Facebook, Instagram, TikTok or Daraz page cannot have it.');
 
     const had = now.sites.map((s) => s.host);
     const added = hosts.filter((h) => !had.includes(h));
@@ -56,7 +57,7 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
     forgetShops();
     if (added.length) await notifyPlatform(db, { kind: 'website_added', merchantId: c.merchantId, title: `website bot added to ${added.join(', ')}`, body: `Check that ${added.join(', ')} is this shop's own website. To stop the bot there, turn the shop off in Access.`, data: { sites: added } });
     return reply.send(await state(db, c.merchantId));
-  });
+  }));
 
   /** The Website page: `?days=7|30|91`, as for Analytics. Everyone in the shop may read it. */
   app.get('/api/v1/admin/website-bot/report', async (req, reply) => {
