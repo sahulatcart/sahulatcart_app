@@ -34,6 +34,7 @@ const DAY = 24 * HOUR;
 export const LIMITS = { messagesPerMinute: 10, answersPerDay: 40, newChatsPerHour: 60, answersPerAddressPerDay: 200, screenshotsPerDay: 5 };
 
 const SLOW_DOWN = 'Thoda ruk kar likhein, shukriya.';
+const TOO_OLD = 'Ye message purana ho gaya hai. Apni baat dobara likh dein.';
 const NOT_NOW = 'Maazrat, is waqt chat par jawab nahi de sakte. Baraye meharbani shop se phone ya WhatsApp par rabta karein.';
 /** A visitor until they give a name for an order. */
 const NO_NAME = 'Website visitor';
@@ -45,6 +46,8 @@ const Text = z.string().transform(storable).pipe(z.string().trim().min(1).max(10
 const Incoming = z.object({
   id: z.string().regex(/^[\w-]{8,64}$/),
   after: z.string().datetime({ offset: true }).optional(),
+  /** The newest message on their screen when they wrote this. */
+  seen: z.string().datetime({ offset: true }).optional(),
   text: Text,
   /** Set when a reply button was tapped; `text` is then its title. */
   buttonId: z.string().max(200).optional(),
@@ -243,6 +246,8 @@ async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: str
   const at = rows.findIndex((m) => m.wa_message_id === messageId);
   // Every message is answered before the next one is taken, so what follows an answered one is the answer. A later answer is to a later message.
   const answered = at > 0 && rows[at - 1]!.direction === 'outbound';
+  // They have written more since: sent again now, an old "haan" would be the answer to what was asked last.
+  if (at > 0 && !answered && rows.slice(0, at).some((m) => m.direction === 'inbound')) return aside(TOO_OLD);
   const type = msg.buttonId ? 'interactive' : 'text';
 
   if (at < 0) {
@@ -262,7 +267,8 @@ async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: str
       await handToOwner(db, merchantId, chat, 'Your website messages for this month are used up, so the bot handed this chat to you. You can buy more in Billing.');
     } else {
       const raw = { id: messageId, from: waId, type, ...(msg.buttonId ? { interactive: { button_reply: { id: msg.buttonId, title: msg.text } } } : {}) };
-      const message: NormalizedMessage = { waMessageId: messageId, from: waId, type, rawType: type, text: msg.text, profileName: null, raw };
+      const early = !!msg.seen && (at < 0 ? rows : rows.slice(at + 1)).some((m) => m.direction === 'outbound' && Date.parse(m.created_at) > Date.parse(msg.seen!));
+      const message: NormalizedMessage = { waMessageId: messageId, from: waId, type, rawType: type, text: msg.text, profileName: null, raw, early };
       await runOrchestrator(db, { merchantId, conversationId: chat.id, phoneNumberId: `web:${merchantId}`, customerId: chat.customer_id, customerWaId: waId, site }, message);
     }
   }

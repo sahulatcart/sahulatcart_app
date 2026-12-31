@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { BotState } from '@app/shared';
 import { serialize } from '../lib/keyed-queue';
 import { cut } from '../lib/text';
+import { tooMany as tooOften } from '../lib/too-many';
 import { logger } from '../lib/logger';
 import { decide } from '../negotiation';
 import type { NegotiationDefaults, ProductPricing } from '../negotiation/types';
@@ -342,7 +343,7 @@ interface Turn {
 type Pending =
   | { kind: 'place'; orderId: string; total: number; method: PaymentMethodKind | null; at: string }
   | { kind: 'cancel'; orderId: string | null; orderNumber?: string | null; at: string } // null: the order being built, not placed yet
-  | { kind: 'switch_cod'; orderId: string; at: string };
+  | { kind: 'switch_cod'; orderId: string; total: number; at: string };
 
 function pendingOf(context: Ctx): Pending | null {
   const p = context.confirm as Pending | undefined;
@@ -392,8 +393,14 @@ const STATUS_RE = /^\s*(status|order status|order ka status|mera order|mera orde
 // P5: whole-message keywords only. These are the ONLY way to opt out: the model cannot (it once read
 // "bas karo", said in the middle of bargaining, as a request to stop all messages).
 const STOP_RE = /^\s*(stop|unsubscribe|band karo|bandh karo|msg mat karo)\s*$/i;
-/** Asking for the account to pay into: "account number kya hai", "kis account mein bhejoon". */
-const ACCOUNT_RE = /\baccount\s*(number|no\b|detail|kya|bata|dobara|title|bhej\s*d(o|ein)\b)|\biban\b|\bbank\s*(account|detail)|\b(kis|kaunse|konse|kahan)\b.*\b(account|bank|pais[ae]|payment|transfer)\b/i;
+/**
+ * Asking where to pay: "account number kya hai", "paise kahan bhejoon". Short, and not one word of having paid, of a
+ * complaint or of the owner: "kahan gaye mere paise?" is for a person, and got the bank details once.
+ */
+const PAID_RE = /\b(mere|fraud|shikayat|complain\w*|kharab|cancel|malik|owner|wapa?s|wapis|refund|chuk\w*|bhej[aei]|bhej\s*di(ya|ye|e)?|kar\s*di(ya|ye|e)?|kat\s*g\w+|ho\s*g\w+|nahi\s*(aa?y\w+|mil\w*|hua))\b/i;
+const asksAccount = (txt: string): boolean => txt.trim().split(/\s+/).length <= 8 && !PAID_RE.test(txt)
+  && ((/\b(account|iban|bank)\b/i.test(txt) && /\b(number|no|details?|title|kya|ka?u?nsa|bata\w*|dobara|phir|bhej\s*(do|dein|den)|bhejoo?n|bheju\w*|bhejn[aei]|kar[ou]+n|karn[ai])\b/i.test(txt))
+    || (/\b(kahan|kidhar|kis)\b/i.test(txt) && /\b(bhejoo?n|bheju\w*|bhejn[aei]|kar[ou]+n|karn[ai])\b/i.test(txt) && /\b(pais[ae]|payment|raqam|amount|transfer)\b/i.test(txt)));
 const START_RE = /^\s*(start|shuru)\s*$/i;
 
 const now = (): string => new Date().toISOString();
@@ -489,8 +496,8 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
   // Human takeover: bot stays silent; message is already stored. Merchant replies from the inbox.
   if (convoRes.data?.status === 'human_takeover') {
     await db.from('conversations').update({ unread_count: unread + 1 }).eq('id', ctx.conversationId);
-    // A website chat rings on no phone. Told once: the next time only after the owner has read it.
-    if (cc.website && unread === 0) await notify(db, ctx.merchantId, { type: 'bot_needs_help', title: 'New message in a website chat you took over', body: `"${clip(message.text ?? '')}" Reply from the inbox.`, data: { conversationId: ctx.conversationId } });
+    // A website chat rings on no phone. Not for every line, though: an open inbox reads them as they come.
+    if (cc.website && unread === 0 && !tooOften(`rang:${ctx.conversationId}`, 1, 10 * 60_000)) await notify(db, ctx.merchantId, { type: 'bot_needs_help', title: 'New message in a website chat you took over', body: `"${clip(message.text ?? '')}" Reply from the inbox.`, data: { conversationId: ctx.conversationId } });
     logger.info({ conversationId: ctx.conversationId }, 'human takeover — bot silent');
     return;
   }
@@ -571,7 +578,7 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
   const askModel = async (): Promise<TurnRead | null> => {
     t.facts = factsText(t);
     t.situation = situationText(t);
-    t.numbers = [...priceNumbers(t.facts), ...priceNumbers(situationText(t, false))];
+    t.numbers = [...priceNumbers(t.facts), ...priceNumbers(situationText(t, false).replace(/\(jaise [^)]*\)/g, ''))]; // nor "(jaise 0300 1234567)", our own example
     try {
       await chargeLlmCall(); // M5 daily AI cap → the same handoff as an outage
       return await getLlmClient().readTurn({
@@ -663,11 +670,16 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
   if (t.context.upsell === true && isPlainNo(text)) return say(t, ADDON_DECLINED, 'completed', {});
 
   // "ok" to the bank details. Read by the model it could mean "order", and made a second order like the first.
-  if (!pending && t.state === 'awaiting_payment_proof' && isPlainYes(text)) return statusReply(t, true);
+  if (!pending && t.state === 'awaiting_payment_proof' && isPlainYes(text)) {
+    t.lastOrder = t.pendingOrder ?? t.lastOrder; // the one that waits, also when a newer one was cancelled
+    return statusReply(t, true);
+  }
 
   // Where to pay, asked again by a website visitor who still has to: said by the code, never by the model.
-  const owes = payInto(t, t.pendingOrder?.status === 'awaiting_payment' ? t.pendingOrder : t.lastOrder);
-  if (owes && !isBuilding(t) && ACCOUNT_RE.test(text)) return say(t, owes, t.state, without(t.context, ['confirm']));
+  if (t.cc.website && !isBuilding(t) && asksAccount(text)) {
+    const owes = payInto(t, await stillOwed(t));
+    if (owes) return say(t, owes, t.state, without(t.context, ['confirm']));
+  }
 
   // The bot asked for an order's number and the mobile number on it: they are read here, never by the model.
   const l = lookupOf(t);
@@ -1138,7 +1150,7 @@ async function askCancel(t: Turn, orderId: string | null, orderNumber: string | 
 async function askSwitch(t: Turn, o: OrderLite, lead?: string): Promise<void> {
   if (!kindsFor(t, o.total).includes('cod')) return say(t, join(lead, 'Maazrat, Cash on Delivery available nahi hai. Bank transfer kar ke screenshot bhej dein.'));
   if (o.payment_status === 'claimed') return say(t, join(lead, 'Aapka payment screenshot mil chuka hai, verify kar ke confirm karte hain.'));
-  const pending: Pending = { kind: 'switch_cod', orderId: o.id, at: now() };
+  const pending: Pending = { kind: 'switch_cod', orderId: o.id, total: o.total, at: now() };
   await sayButtons(t, join(lead, `Order ${o.order_number} ko Cash on Delivery par kar doon? Total Rs ${rupees(o.total)} delivery par dena hoga. "haan" ya "nahi" likh dein.`), buttonsFor(pending), t.state, { ...t.context, confirm: pending });
 }
 
@@ -1177,10 +1189,21 @@ async function onTap(t: Turn, id: string, pending: Pending | null): Promise<void
 }
 
 /**
+ * "haan", "haan": the first cancels an old order, and the bot reads the new one back in the same message. The second was
+ * written before that, so it is no yes to it. A tap is always meant: its button carries what it is for.
+ */
+function wroteBefore(m: NormalizedMessage, p: Pending): boolean {
+  const raw = m.raw as { interactive?: unknown; timestamp?: string } | null;
+  if (raw?.interactive) return false;
+  return m.early === true || Number(raw?.timestamp) * 1000 + 999 < Date.parse(p.at); // Meta's time of sending, in whole seconds; NaN is never smaller
+}
+
+/**
  * The buyer said yes to a read-back: do what it said, and only that. This is the one place an
  * order is placed, moved to Cash on Delivery or cancelled from the chat.
  */
 async function confirmPending(t: Turn, p: Pending, picked?: PaymentMethodKind): Promise<void> {
+  if (wroteBefore(t.message, p)) return restate(t);
   if (p.kind === 'cancel') return doCancel(t, p);
   if (p.kind === 'switch_cod') return doSwitch(t, p);
   const method = picked ?? p.method;
@@ -1215,7 +1238,7 @@ async function withoutThem(t: Turn, gone: { negId: string; name: string; left: n
   await dropDraft(t);
   await t.db.from('negotiations').update({ status: 'abandoned' }).in('id', gone.map((g) => g.negId));
   t.cart = await loadCart(t);
-  const line = `Maazrat, ${gone.map((g) => (g.left > 0 ? `${g.name} ab sirf ${g.left} hain` : `${g.name} ab stock mein khatam ho gaya hai`)).join(', ')}.`;
+  const line = `Maazrat, ${gone.map((g) => (g.left > 0 ? `${g.name} ab sirf ${g.left} hain, is liye order se nikal diya (${g.left} chahiye hon to likh dein)` : `${g.name} ab stock mein khatam ho gaya hai`)).join(', ')}.`;
   if (t.cart.length) return proceedCheckout(t, `${line} Baqi order ye hai:`);
   await say(t, `${line} Is liye order place nahi hua. Kuch aur dikhaoon?`, 'browsing', { delivery: deliveryOf(t.context) });
 }
@@ -1262,8 +1285,10 @@ async function cancelPlaced(t: { db: SupabaseClient; ctx: OrchestratorCtx }, ord
   const o = await t.db.from('orders').select('status, payment_status').eq('id', orderId).eq('merchant_id', t.ctx.merchantId).maybeSingle();
   if (o.data?.status === 'awaiting_payment' && o.data.payment_status === 'claimed') return false; // they may have paid: the merchant's to undo
   const from = o.data?.status as string | undefined;
+  if (from === 'cancelled') return true; // done already: they never got the answer
   if (!from || from === 'draft' || !CUSTOMER_CANCELLABLE.includes(from)) return false;
-  await t.db.from('orders').update({ status: 'cancelled' }).eq('id', orderId).eq('status', from);
+  const done = await t.db.from('orders').update({ status: 'cancelled' }).eq('id', orderId).eq('status', from).select('id').maybeSingle();
+  if (!done.data) return false; // the merchant moved it on in the same moment
   await t.db.rpc('release_stock', { p_order: orderId }); // no-op if nothing was reserved
   await t.db.from('order_status_history').insert({ order_id: orderId, from_status: from, to_status: 'cancelled', changed_by: 'customer' });
   await notify(t.db, t.ctx.merchantId, { type: 'system', title: 'Order cancelled by customer', body: note, data: { orderId } });
@@ -1279,6 +1304,12 @@ async function dropUnplaced(t: Turn): Promise<void> {
   t.neg = null;
 }
 
+/** Their newest order that still waits for its bank transfer, whatever the chat was last about. */
+async function stillOwed(t: Turn): Promise<OrderLite | null> {
+  const { data } = await t.db.from('orders').select('*').eq('merchant_id', t.ctx.merchantId).eq('customer_id', t.ctx.customerId).eq('status', 'awaiting_payment').neq('payment_status', 'claimed').order('placed_at', { ascending: false }).limit(1).maybeSingle();
+  return (data as OrderLite | null) ?? null;
+}
+
 const CANCELLED_LINE = 'Theek hai, order cancel kar diya hai. Kabhi bhi dobara order kar sakte hain. Shukriya!';
 async function doCancel(t: Turn, p: Extract<Pending, { kind: 'cancel' }>): Promise<void> {
   if (p.orderId && !(await cancelPlaced(t, p.orderId, 'The customer cancelled the order from the chat.'))) {
@@ -1291,12 +1322,13 @@ async function doCancel(t: Turn, p: Extract<Pending, { kind: 'cancel' }>): Promi
     return restate(t, `Theek hai, order ${p.orderNumber ?? ''} cancel kar diya hai.`);
   }
   await dropUnplaced(t);
+  const left = await stillOwed(t);
+  if (left) return say(t, `${CANCELLED_LINE} Aapke order ${left.order_number} ki payment abhi baqi hai.`, 'awaiting_payment_proof', { pendingOrderId: left.id, paymentMethod: 'bank_transfer' });
   await say(t, CANCELLED_LINE, 'browsing', {});
 }
 
 async function doSwitch(t: Turn, p: Extract<Pending, { kind: 'switch_cod' }>): Promise<void> {
-  const total = [t.pendingOrder, t.lastOrder].find((o) => o?.id === p.orderId)?.total ?? 0;
-  if (!kindsFor(t, total).includes('cod')) return say(t, 'Maazrat, Cash on Delivery available nahi hai. Bank transfer kar ke screenshot bhej dein.', t.state, without(t.context, ['confirm']));
+  if (!kindsFor(t, p.total).includes('cod')) return say(t, 'Maazrat, Cash on Delivery available nahi hai. Bank transfer kar ke screenshot bhej dein.', t.state, without(t.context, ['confirm']));
   const res = await switchBankOrderToCod(t.db, { merchantId: t.ctx.merchantId }, p.orderId, t.cc.businessName);
   if (!res) { // paid, cancelled or expired meanwhile
     t.context = without(t.context, ['confirm']);
@@ -1581,10 +1613,12 @@ async function dispatch(t: Turn, read: TurnRead): Promise<void> {
   const { text } = t;
   // What is said about an order named by its number is for that order, never for the one being built: not its address, not its mobile number.
   const given = orderDetails(text, false);
+  const cod = read.payment === 'cod' && !read.shop && !Object.values(read.delivery).some(Boolean);
+  if (t.named?.status === 'awaiting_payment' && cod && !read.needsHuman) return askSwitch(t, t.named);
   if (t.named && read.orderRequest === 'change' && !read.needsHuman) {
     return handoff(t, `The customer wants to change order ${t.named.order_number} (${STATUS_EN[t.named.status] ?? t.named.status}): "${clip(text)}"`);
   }
-  if (given.named) read = { ...read, delivery: { ...read.delivery, phone: null } };
+  if (given.named && (t.named || read.orderRequest || lookupOf(t))) read = { ...read, delivery: { ...read.delivery, phone: null } };
   // Delivery details are kept whenever the buyer gives them, whatever else the message does.
   const before = JSON.stringify(deliveryOf(t.context));
   const d = { ...deliveryOf(t.context) };

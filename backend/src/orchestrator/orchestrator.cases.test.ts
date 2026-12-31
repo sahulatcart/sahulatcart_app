@@ -166,6 +166,26 @@ describe('an order named by its number', () => {
     expect(JSON.stringify(convo().context)).not.toContain('House 77');
   });
 
+  it('is the one that goes to Cash on Delivery, not the newest', async () => {
+    db.rows('merchants')[0]!.settings.upsellEnabled = false;
+    db.rows('products')[0]!.stock = 9;
+    await placeBank();
+    await placeBank();
+    expect(db.rows('orders').map((o) => o.order_number)).toEqual(['SC-1001', 'SC-1002']);
+    expect(await say('SC-1001 ko cod kar dein', { kind: 'order', payment: 'cod', orderRequest: 'change' })).toContain('Order SC-1001 ko Cash on Delivery');
+    await say('haan');
+    expect(db.rows('orders').map((o) => o.payment_method)).toEqual(['cod', 'bank_transfer']);
+  });
+
+  it('cancelled, the other one still waits for its payment, and the chat knows it', async () => {
+    db.rows('products')[0]!.stock = 9;
+    await placeBank();
+    await placeBank();
+    await say('SC-1002 cancel kar do', cancel);
+    expect(await say('haan')).toContain('Aapke order SC-1001 ki payment abhi baqi hai');
+    expect(await say('ok', buy)).toContain('SC-1001 payment ke intezar mein');
+  });
+
   it('an older one of the same buyer is found too', async () => {
     await placedAndLooking();
     db.add('orders', { ...order(), id: 'later', order_number: 'SC-1002', status: 'preparing', placed_at: '2099-01-01T00:00:00Z' });
@@ -190,6 +210,19 @@ describe('an order whose payment screenshot has arrived', () => {
     await say('stop');
     expect([order().status, db.rows('order_items').length]).toEqual(['awaiting_payment', items]);
   });
+});
+
+it('a buyer’s cancel that crosses the merchant’s "preparing" cancels nothing', async () => {
+  await placeCod();
+  await say('cancel kar do', { kind: 'order', orderRequest: 'cancel' });
+  const left = stock();
+  const from = db.from.bind(db);
+  let reads = 0;
+  db.from = ((table: string) => { if (table === 'orders' && ++reads === 3) order().status = 'preparing'; return from(table); }) as typeof db.from;
+  const said = await say('haan');
+  db.from = from as typeof db.from;
+  expect(said).not.toContain('cancel kar diya');
+  expect([order().status, stock(), convo().status]).toEqual(['preparing', left, 'human_takeover']);
 });
 
 it('"ok" to the bank details is not a second order', async () => {

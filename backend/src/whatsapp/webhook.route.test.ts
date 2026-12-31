@@ -82,6 +82,43 @@ describe('POST /api/v1/webhook/whatsapp', () => {
     expect(sent.texts).toHaveLength(1);
   });
 
+  it('a message whose first run failed is replayed, but not once the buyer has written again; after three tries the merchant is told', async () => {
+    const { drainWebhooks, replayStuckMessages } = await import('./webhook');
+    const arrive = async (id: string, text: string) => { const b = payload(id, text); await post(b, sign(b)); await drainWebhooks(5_000); };
+    const event = (id: string) => fake.rows('webhook_events').find((e) => e.event_id === id)!;
+    const again = async () => { await replayStuckMessages(fake.client); await drainWebhooks(5_000); };
+    // The rows of the fake database have a clock of their own, long ago: "ten minutes old" is said by hand.
+    const age = (id: string) => { event(id).received_at = new Date(Date.now() - 10 * 60_000).toISOString(); };
+    fake.broken.add('select products');
+    await arrive('wamid.r1', 'haan');
+    fake.broken.clear();
+    expect([event('wamid.r1').status, sent.texts.length]).toEqual(['received', 1]);
+    Object.assign(event('wamid.r1'), { attempts: 0 });
+    age('wamid.r1');
+    await again();
+    expect([event('wamid.r1').status, sent.texts.length]).toEqual(['processed', 2]);
+
+    fake.broken.add('select products');
+    await arrive('wamid.r2', 'haan');
+    fake.broken.clear();
+    Object.assign(event('wamid.r2'), { attempts: 0 });
+    age('wamid.r2');
+    fake.add('messages', { conversation_id: chatOf('923001234567').id, direction: 'inbound', wa_message_id: 'wamid.later', body: 'kurta bhi', created_at: new Date().toISOString() });
+    await again();
+    expect([event('wamid.r2').status, sent.texts.length]).toEqual(['processed', 2]); // nothing said, nothing done
+
+    fake.broken.add('select products');
+    await arrive('wamid.r3', 'koi hai?');
+    Object.assign(event('wamid.r3'), { attempts: 3 });
+    age('wamid.r3');
+    await again();
+    fake.broken.clear();
+    expect(event('wamid.r3').status).toBe('dead_letter');
+    expect(fake.rows('notifications').at(-1)).toMatchObject({ title: 'A customer got no answer', body: expect.stringContaining('koi hai?') });
+    fake.rows('messages').splice(fake.rows('messages').findIndex((m) => m.wa_message_id === 'wamid.later'), 1);
+    sent.texts.length = 1;
+  });
+
   it('the webhook is never rate limited', async () => {
     const r = await post(payload('wamid.3', 'hi'), sign(payload('wamid.3', 'hi')));
     expect(r.headers['x-ratelimit-limit']).toBeUndefined();

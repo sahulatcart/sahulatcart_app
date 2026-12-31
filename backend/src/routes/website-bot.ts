@@ -55,10 +55,8 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
       if (error?.code === '23505') return refuse(409, 'website_in_use', `${added.join(', ')} is already used by another shop. If it is your website, contact ${loadConfig().PRODUCT_NAME}.`);
       if (error) return refuse(500, 'DB', 'could not save, try again');
     }
-    if (removed.length) {
-      if ((await db.from('website_sites').delete().eq('merchant_id', c.merchantId).in('host', removed)).error) return refuse(500, 'DB', 'could not save, try again');
-      await forgetHosts(db, c.merchantId, have.filter((h) => !removed.includes(h)));
-    }
+    // Which products it sold stays on the products: added again, it sells the same ones, and another website in its place starts with what is for all.
+    if (removed.length && (await db.from('website_sites').delete().eq('merchant_id', c.merchantId).in('host', removed)).error) return refuse(500, 'DB', 'could not save, try again');
     if (b.enabled !== now.enabled) {
       const cur = await db.from('merchants').select('settings').eq('id', c.merchantId).single();
       if (cur.error) return refuse(500, 'DB', 'could not read your settings, try again');
@@ -148,22 +146,6 @@ async function limited(db: SupabaseClient, merchantId: string): Promise<{ id: st
   const { data, error } = await db.from('products').select('id, sites, is_active').eq('merchant_id', merchantId).not('sites', 'is', null).order('created_at');
   if (error) throw new Error(`products of the websites not read: ${error.message}`);
   return (data as { id: string; sites: string[] | null; is_active: boolean }[]).flatMap((p) => (p.sites ? [{ ...p, sites: p.sites }] : []));
-}
-
-/** After a website was taken off the list: a product sold on every one that is left is sold everywhere again, also on one added later. */
-async function forgetHosts(db: SupabaseClient, merchantId: string, left: string[]): Promise<void> {
-  const groups = new Map<string, { sites: string[] | null; ids: string[] }>();
-  for (const p of await limited(db, merchantId)) {
-    const on = left.filter((h) => p.sites.includes(h));
-    const sites = on.length === left.length ? null : on;
-    const g = groups.get(JSON.stringify(sites)) ?? { sites, ids: [] };
-    g.ids.push(p.id);
-    groups.set(JSON.stringify(sites), g);
-  }
-  for (const g of groups.values()) for (let i = 0; i < g.ids.length; i += 100) {
-    const { error } = await db.from('products').update({ sites: g.sites }).eq('merchant_id', merchantId).in('id', g.ids.slice(i, i + 100));
-    if (error) throw new Error(`products of a removed website not saved: ${error.message}`);
-  }
 }
 
 /** Everything the merchant's row in Settings shows. */

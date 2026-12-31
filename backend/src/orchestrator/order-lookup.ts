@@ -14,7 +14,8 @@ export interface FoundOrder { id: string; order_number: string; status: string; 
 const PHONE_RE = /(?<!\d)(?:(?:\+|00)?92[\s.-]?|0)?3(?:[\s.-]?\d){9}(?!\d)/;
 /** A mobile number with a digit missing or too many: not one, but not an order number either. */
 const PHONE_LIKE_RE = /(?<!\d)(?:\+?92|0)(?:[\s.-]?\d){5,}/g;
-const NAMED_RE = /\b(?:sc|sk)[\s-]*(\d{1,9})\b|\border\s*(?:number|no\.?|num|#)\s*:?\s*(\d{3,9})\b|#(\d{3,9})\b/i;
+/** "#1042" alone names an order only at the start: "House #123" is an address. */
+const NAMED_RE = /\b(?:sc|sk)[\s-]*(\d{3,9})\b|\border\s*(?:number|no\.?|num|#)\s*[:#]?\s*(\d{3,9})\b|^\s*#(\d{3,9})\b/i;
 const BARE_RE = /(?<!\d)([1-9]\d{2,5})(?!\d)/;
 /** What people write around an order number. Any other word, and a number without its "SC-" may be a price or a quantity. */
 const AROUND = /\b(hai|he|h|ye|yeh|ji|jee|aur|ok|sorry|order|number|no|num|mera|meri|mere|wala|ka|ki|ke|status|kahan|kidhar|kab|tak|aayega|main|mein|ne|kal|kiya|tha|mobile|phone)\b/gi;

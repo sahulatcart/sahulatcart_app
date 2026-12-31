@@ -4,6 +4,7 @@ import { loadConfig } from '../config';
 import { logger } from '../lib/logger';
 import { getServiceClient } from '../lib/supabase';
 import { notify } from '../lib/notify';
+import { cut } from '../lib/text';
 import { runJob } from '../lib/job-runs';
 import { verifySignature } from './signature';
 import crypto from 'node:crypto';
@@ -88,8 +89,8 @@ function inBuyerQueue(db: SupabaseClient, id: string, merchantId: string, buyer:
   return done;
 }
 
-function dispatch(db: SupabaseClient, t: Tenant, msg: NormalizedMessage): Promise<void> {
-  return inBuyerQueue(db, msg.waMessageId, t.merchant_id, msg.from, 'inbound message', () => handleInboundMessage(db, t, msg));
+function dispatch(db: SupabaseClient, t: Tenant, msg: NormalizedMessage, replayOf?: string): Promise<void> {
+  return inBuyerQueue(db, msg.waMessageId, t.merchant_id, msg.from, 'inbound message', () => handleInboundMessage(db, t, msg, replayOf));
 }
 
 /** The same queue as the buyer's own messages, so a phone reply and an inbound never race over one chat. */
@@ -166,8 +167,7 @@ async function getOrCreateConversation(
 async function handleInboundMessage(
   db: SupabaseClient,
   tenant: Tenant,
-  msg: NormalizedMessage
-): Promise<void> {
+  msg: NormalizedMessage, /** When the message first came in, if this is a replay. */ replayOf?: string): Promise<void> {
   // Voice notes: transcribe to Roman Urdu so the message flows through every state
   // like typed text (and the merchant inbox shows what was said).
   if (msg.type === 'audio' && !msg.text) {
@@ -218,6 +218,13 @@ async function handleInboundMessage(
   // M2: while the number is still `connecting`, the merchant's own first text is the handshake
   // that proves the connection; it is stored above but never answered by the bot.
   if (await handleConnectHandshake(db, tenant, msg)) return;
+
+  // Replayed minutes later, an old "haan" would answer whatever was asked since: a bigger order, or "cancel kar doon?".
+  if (replayOf) {
+    const later = await db.from('messages').select('id').eq('conversation_id', convo.id).eq('direction', 'inbound').neq('wa_message_id', msg.waMessageId).gt('created_at', replayOf).limit(1).maybeSingle();
+    if (later.error) throw new NotRead(`later messages not read: ${later.error.message}`);
+    if (later.data) return;
+  }
 
   // Phase 3: real orchestrator (FSM + Gemini + negotiation engine).
   await runOrchestrator(
@@ -389,7 +396,7 @@ export async function replayStuckMessages(db = getServiceClient()): Promise<void
   const now = Date.now();
   const { data } = await db
     .from('webhook_events')
-    .select('event_id, payload, attempts')
+    .select('event_id, payload, attempts, received_at')
     .eq('item_type', 'message')
     .eq('status', 'received')
     .lt('received_at', new Date(now - REPLAY_MIN_AGE_MS).toISOString())
@@ -408,9 +415,10 @@ export async function replayStuckMessages(db = getServiceClient()): Promise<void
       .match({ event_id: row.event_id, status: 'received', attempts: row.attempts })
       .select('event_id')
       .maybeSingle();
+    if (won && giveUp && t && msg) await notify(db, t.merchant_id, { type: 'bot_needs_help', title: 'A customer got no answer', body: `The bot could not answer +${msg.from}${msg.text ? `: "${cut(msg.text, 200)}"` : ''}. Please reply from the inbox.` });
     if (!won || giveUp || !msg) continue;
     logger.warn({ eventId: row.event_id, attempt: row.attempts + 1 }, 'replaying unprocessed inbound message');
-    void dispatch(db, t, msg);
+    void dispatch(db, t, msg, row.received_at as string);
   }
 }
 

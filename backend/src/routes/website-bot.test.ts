@@ -113,15 +113,15 @@ describe('the merchant’s button', () => {
     expect(hosts()).toEqual(['three.pk', 'two.pk']);
   });
 
-  it('says how much each website sells, and a removed one leaves no trace on the products', async () => {
+  it('says how much each website sells; one in the place of another does not take over the wrong products', async () => {
     await open(ALI);
     const add = (id: string, sites: string[] | null, is_active = true) => db.add('products', { id, merchant_id: ALI, name: id, is_active, sites });
     add('polo', ['clothes.pk']); add('boot', ['shoes.pk']); add('cap', null); add('gone', ['shoes.pk'], false);
     const sells = (r: { sites: { host: string; sells: number }[]; products: number }) => [r.products, Object.fromEntries(r.sites.map((s) => [s.host, s.sells]))];
     expect(sells((await turnOn('owner', ['clothes.pk', 'shoes.pk'])).json())).toEqual([3, { 'clothes.pk': 2, 'shoes.pk': 2 }]);
     expect(sells((await turnOn('owner', ['clothes.pk'])).json())).toEqual([3, { 'clothes.pk': 2 }]);
-    expect(db.rows('products').map((p) => p.sites)).toEqual([null, [], null, []]);
-    expect(sells((await turnOn('owner', ['clothes.pk', 'new.pk'])).json())).toEqual([3, { 'clothes.pk': 2, 'new.pk': 2 }]);
+    expect(sells((await turnOn('owner', ['clothes.pk', 'new.pk'])).json())).toEqual([3, { 'clothes.pk': 2, 'new.pk': 1 }]);
+    expect(sells((await turnOn('owner', ['shoes.pk'])).json())).toEqual([3, { 'shoes.pk': 2 }]); // back again, with its shoes
   });
 
   it('staff are told that they cannot change it', async () => {

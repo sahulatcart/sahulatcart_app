@@ -241,7 +241,7 @@
     const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`); // no randomUUID on a page without https
     function send(text, buttonId) {
       log.querySelector('.quick')?.remove();
-      deliver('/messages', { text, buttonId }, el('div', { class: 'm me' }, text));
+      deliver('/messages', { text, buttonId, seen: last || undefined }, el('div', { class: 'm me' }, text));
     }
     function deliver(path, body, mine) {
       const id = newId();
@@ -255,7 +255,18 @@
         typing.hidden = false;
         toBottom();
         line = line.then(async () => {
-          const retry = () => { const again = bubble(el('button', { class: 'failed', type: 'button', onclick: () => { again.remove(); input.focus(); attempt(); } }, 'Message nahi gaya. Dobara bhejein')); };
+          const retry = () => {
+            const then = shown.size;
+            const again = el('button', { class: 'failed', type: 'button', onclick: () => {
+              again.remove();
+              input.focus();
+              // More has been said since: an old "haan" must not answer the newest question unseen. It goes into the box, to be sent on purpose.
+              if (shown.size !== then && body.text && !body.buttonId) input.value = body.text;
+              else attempt();
+            } }, 'Message nahi gaya. Dobara bhejein');
+            mine.after(again); // with the message it belongs to
+            toBottom();
+          };
           try {
             await history();
             const r = await call(path, { method: 'POST', body: JSON.stringify({ id, after: last || undefined, ...body }) });

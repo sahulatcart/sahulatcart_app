@@ -31,6 +31,10 @@ describe('orderDetails', () => {
     ['۰۳۰۰-۱۲۳۴۵۶۷', false], ['SC-1042 0300-1234567', false], ['ye raha: 0300-1234567', true], ['0300-1234567, kapra phata hua nikla hai', true], ['SC-1042 cancel kar do, number 0300-1234567', true],
   ])('says whether there is more to read: %s', (text, more) => { expect(orderDetails(text, true)).toMatchObject({ phone: P, more }); });
 
+  it.each(['Ali, House #123 Street 2 Gulberg, Lahore, 0300-1234567', 'H#456 Model Town 0300-1234567', 'Flat # 101, 0300-1234567'])('an address is no order: %s', (text) => {
+    expect(orderDetails(text, false)).toMatchObject({ number: null, named: false, phone: P });
+  });
+
   it('a bare number counts only when it was asked for', () => {
     expect(orderDetails('1042', false).number).toBeNull();
     for (const text of ['SC-1042 kahan hai', 'order number 1042 kahan hai', '#1042']) expect(orderDetails(text, false)).toMatchObject({ number: '1042', named: true });

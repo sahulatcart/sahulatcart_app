@@ -41,12 +41,15 @@ export async function recordPaymentProof(db: SupabaseClient, merchantId: string,
     logger.error({ err: claim.error.message, orderId }, 'payment claim not saved');
     return false;
   }
-  const order = await db.from('orders').update({ payment_status: 'claimed' }).eq('id', orderId).eq('status', 'awaiting_payment').select('id').maybeSingle();
-  if (order.error || !order.data) {
-    await db.from('payment_claims').update({ status: 'rejected', rejection_reason: 'the order was no longer waiting for a payment', decided_at: new Date().toISOString() }).eq('id', claim.data.id);
-    return order.error ? false : 'closed';
+  // Before the order: the merchant opens the picture from here. Not over one that is verified.
+  const payment = await db.from('payments').update({ status: 'claimed', claimed_at: new Date().toISOString(), screenshot_url: ref }).eq('id', pay.id).in('status', ['unpaid', 'failed', 'claimed']);
+  const order = payment.error ? null : await db.from('orders').update({ payment_status: 'claimed' }).eq('id', orderId).eq('status', 'awaiting_payment').select('id').maybeSingle();
+  if (!order?.data) {
+    await db.from('payment_claims').update({ status: 'rejected', rejection_reason: 'not filed: the order was no longer waiting for a payment, or saving failed', decided_at: new Date().toISOString() }).eq('id', claim.data.id);
+    if (order && !order.error) return 'closed';
+    logger.error({ err: (payment.error ?? order?.error)?.message, orderId }, 'payment screenshot not filed');
+    return false;
   }
-  await db.from('payments').update({ status: 'claimed', claimed_at: new Date().toISOString(), screenshot_url: ref }).eq('id', pay.id);
   await notify(db, merchantId, { type: 'payment_claim', title: 'Payment claim', body: 'Customer sent a payment screenshot — verify it.', data: { orderId, paymentId: pay.id } });
   return true;
 }
