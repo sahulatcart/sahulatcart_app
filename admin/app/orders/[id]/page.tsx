@@ -62,10 +62,12 @@ export default function OrderDetail() {
   async function act(path: string, body?: object, msg?: string) {
     setBusy(true);
     const guess = OPTIMISTIC[path];
+    const before = d;
     if (guess) setD((x) => x && { ...x, order: { ...x.order, ...guess } });
     const r = await api(`/api/v1/admin/orders/${id}/${path}`, { method: 'POST', ...(body ? { body: JSON.stringify(body) } : {}) });
     setBusy(false);
-    if (r.ok) toast(msg || 'Done', 'success'); else toast(await apiError(r), 'error');
+    if (r.ok) toast(msg || 'Done', 'success');
+    else { setD(before); toast(await apiError(r), 'error'); } // never leave "Paid" standing for something that was not saved
     load();
   }
   async function viewShot() {
@@ -166,7 +168,7 @@ export default function OrderDetail() {
                   <button className="btn" disabled={!claimed || busy} onClick={() => act('payment/verify', undefined, 'Payment verified')}><Check aria-hidden /> Verify</button>
                   <button className="btn danger-ghost" disabled={!claimed || busy} onClick={() => { setReason(''); setAsk('reject'); }}><X aria-hidden /> Reject</button>
                 </div>
-                {!claimed && <div className="hint">No payment screenshot to review yet.</div>}
+                {!claimed && o.status === 'awaiting_payment' && <div className="hint">No payment screenshot to review yet.</div>}
               </div>
             )}
             {o.payment_method === 'cod' && (

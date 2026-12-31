@@ -22,7 +22,7 @@ const LOOK: Record<string, { Icon: LucideIcon; tone: string }> = {
 export default function Notifications() {
   const toast = useToast();
   const [items, setItems] = useState<N[] | null>(null);
-  const load = () => apiJson<{ notifications: N[] }>('/api/v1/admin/notifications').then((r) => setItems(r.notifications)).catch(() => setItems([]));
+  const load = () => apiJson<{ notifications: N[] }>('/api/v1/admin/notifications').then((r) => setItems(r.notifications)).catch(() => undefined);
   useEffect(() => { load(); }, []);
 
   async function readAll() {

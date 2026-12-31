@@ -41,7 +41,7 @@ const settings = (id: string) => db.rows('merchants').find((m) => m.id === id)!.
 
 describe('the merchant’s button', () => {
   it('is locked until the founders open the shop, and the server refuses it too', async () => {
-    expect(await mine()).toEqual({ view: 'hidden', shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, advanceAbove: null, sites: [], messages: { used: 0, limit: 3000, extra: 0 }, maxSites: 3 });
+    expect(await mine()).toEqual({ view: 'hidden', shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, advanceAbove: null, sites: [], products: 0, canEdit: true, asked: false, messages: { used: 0, limit: 3000, extra: 0 }, maxSites: 3 });
     const r = await turnOn('owner');
     expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'The website bot comes with Pro. Pro is coming soon' }]);
     // Being on Pro does not open it either: only the founders do.
@@ -98,7 +98,43 @@ describe('the merchant’s button', () => {
     expect(await works()).toBe(403);
   });
 
-  it.each(['x.com', 'www.olx.com.pk', 'amazon.com', 'daraz.com.bd', 't.me/shop', 'whatsapp.com', 'linktr.ee/ali', 'www.sahulatcart.com', 'appadmin-production-0a30.up.railway.app'])('%s is nobody’s own website', async (site) => {
+  it('a page left open since yesterday changes only what was changed on it', async () => {
+    await open(ALI);
+    await turnOn('owner', ['one.pk']);
+    await turnOn('owner', ['one.pk', 'two.pk']); // added on the phone; the computer still knows one
+    const hosts = () => db.rows('website_sites').map((s) => s.host).sort();
+    const old = (enabled: boolean, sites: string[]) => call('owner', 'PUT', '/admin/website-bot', { enabled, sites, had: ['one.pk'] });
+    await old(false, ['one.pk']);
+    expect(hosts()).toEqual(['one.pk', 'two.pk']);
+    await old(true, ['one.pk', 'three.pk']);
+    expect(hosts()).toEqual(['one.pk', 'three.pk', 'two.pk']);
+    expect((await old(true, ['one.pk', 'four.pk'])).json().error.message).toBe('A shop can have 3 websites');
+    await old(true, []);
+    expect(hosts()).toEqual(['three.pk', 'two.pk']);
+  });
+
+  it('says how much each website sells, and a removed one leaves no trace on the products', async () => {
+    await open(ALI);
+    const add = (id: string, sites: string[] | null, is_active = true) => db.add('products', { id, merchant_id: ALI, name: id, is_active, sites });
+    add('polo', ['clothes.pk']); add('boot', ['shoes.pk']); add('cap', null); add('gone', ['shoes.pk'], false);
+    const sells = (r: { sites: { host: string; sells: number }[]; products: number }) => [r.products, Object.fromEntries(r.sites.map((s) => [s.host, s.sells]))];
+    expect(sells((await turnOn('owner', ['clothes.pk', 'shoes.pk'])).json())).toEqual([3, { 'clothes.pk': 2, 'shoes.pk': 2 }]);
+    expect(sells((await turnOn('owner', ['clothes.pk'])).json())).toEqual([3, { 'clothes.pk': 2 }]);
+    expect(db.rows('products').map((p) => p.sites)).toEqual([null, [], null, []]);
+    expect(sells((await turnOn('owner', ['clothes.pk', 'new.pk'])).json())).toEqual([3, { 'clothes.pk': 2, 'new.pk': 2 }]);
+  });
+
+  it('staff are told that they cannot change it', async () => {
+    await open(ALI);
+    expect([(await mine('staff')).canEdit, (await mine()).canEdit]).toEqual([false, true]);
+  });
+
+  it.each(['pk', 'www.pk', '-shop.pk', 'com.pk', 'myshopify.com'])('%s is no address of a website', async (site) => {
+    await open(ALI);
+    expect((await turnOn('owner', [site])).statusCode).toBe(400);
+  });
+
+  it.each(['x.com', 'www.olx.com.pk', 'm.me/ali', 'markaz.app', 'amazon.com', 'daraz.com.bd', 't.me/shop', 'whatsapp.com', 'linktr.ee/ali', 'www.sahulatcart.com', 'appadmin-production-0a30.up.railway.app'])('%s is nobody’s own website', async (site) => {
     await open(ALI);
     expect((await turnOn('owner', [site])).statusCode).toBe(400);
   });

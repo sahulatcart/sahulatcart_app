@@ -47,10 +47,10 @@ export default function SettingsPage() {
     .catch(() => {});
   useEffect(() => { load(); }, []);
 
-  /** PATCH settings; on failure show the server's reason and reload so optimistic edits revert. */
+  /** PATCH settings; on failure show the server's reason and put back what the page showed before the click. */
   async function patch(body: object, ok: string, kind: 'success' | 'info' = 'success'): Promise<boolean> {
     const r = await api('/api/v1/admin/settings', { method: 'PATCH', body: JSON.stringify(body) });
-    if (r.ok) toast(ok, kind); else { toast(await apiError(r), 'error'); load(); }
+    if (r.ok) toast(ok, kind); else { setS(s); toast(await apiError(r), 'error'); load(); }
     return r.ok;
   }
 
@@ -108,9 +108,10 @@ export default function SettingsPage() {
   }
   async function delBank(id: string) {
     setDelBankId(null);
+    const before = s;
     setS((x) => x && { ...x, bankAccounts: x.bankAccounts.filter((b) => b.id !== id) }); // optimistic
     const r = await api(`/api/v1/admin/bank-accounts/${id}`, { method: 'DELETE' });
-    if (!r.ok) toast(await apiError(r), 'error');
+    if (!r.ok) { setS(before); toast(await apiError(r), 'error'); }
     load();
   }
 
@@ -162,9 +163,7 @@ export default function SettingsPage() {
             <label className="switch"><input type="checkbox" aria-label="Bot active" checked={botOn} disabled={notReady} onChange={(e) => toggleBot(e.target.checked)} /><span className="track" /></label>
           </div>
         </div>
-        <div className="card-head" style={{ borderBottom: '1px solid var(--border)' }}>
-          <WebsiteBotRow botOn={botOn} codOn={s.settings.codEnabled !== false} hasBank={s.bankAccounts.length > 0} />
-        </div>
+        <WebsiteBotRow botOn={botOn} codOn={s.settings.codEnabled !== false} hasBank={s.bankAccounts.length > 0} />
         <div className="card-head" style={{ borderBottom: '1px solid var(--border)', display: 'block' }}>
           <div className="form-row">
             <div className="field grow-sm"><label htmlFor="bot-name">Bot name</label><input id="bot-name" maxLength={40} placeholder="e.g. Sana" value={persona.name} onChange={(e) => setPersona({ ...persona, name: e.target.value })} /></div>
@@ -175,7 +174,7 @@ export default function SettingsPage() {
         </div>
         <div className="card-head" style={{ borderBottom: 0 }}>
           <div className="setting-row w-full">
-            <div><div className="t">Upsell suggestions</div><div className="d">After an order confirms, the bot suggests one cheap add-on that ships together.</div></div>
+            <div><div className="t">Upsell suggestions</div><div className="d">After an order confirms, the bot suggests one cheap add-on.</div></div>
             <label className="switch"><input type="checkbox" aria-label="Upsell suggestions" checked={s.settings.upsellEnabled !== false} onChange={(e) => toggleUpsell(e.target.checked)} /><span className="track" /></label>
           </div>
         </div>

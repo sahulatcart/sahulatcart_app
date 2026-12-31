@@ -16,7 +16,7 @@ export default function Orders() {
     if (payment) q.set('payment', payment);
     if (stage) q.set('status', stage);
     const qs = q.toString();
-    apiJson<{ orders: O[] }>(`/api/v1/admin/orders${qs ? `?${qs}` : ''}`).then((r) => setOrders(r.orders)).catch(() => setOrders([]));
+    apiJson<{ orders: O[] }>(`/api/v1/admin/orders${qs ? `?${qs}` : ''}`).then((r) => setOrders(r.orders)).catch(() => setOrders(null)); // not "no orders yet"
   }, [payment, stage]);
 
   return (

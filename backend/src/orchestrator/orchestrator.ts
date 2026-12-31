@@ -489,6 +489,8 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
   // Human takeover: bot stays silent; message is already stored. Merchant replies from the inbox.
   if (convoRes.data?.status === 'human_takeover') {
     await db.from('conversations').update({ unread_count: unread + 1 }).eq('id', ctx.conversationId);
+    // A website chat rings on no phone. Told once: the next time only after the owner has read it.
+    if (cc.website && unread === 0) await notify(db, ctx.merchantId, { type: 'bot_needs_help', title: 'New message in a website chat you took over', body: `"${clip(message.text ?? '')}" Reply from the inbox.`, data: { conversationId: ctx.conversationId } });
     logger.info({ conversationId: ctx.conversationId }, 'human takeover — bot silent');
     return;
   }
@@ -676,7 +678,7 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
       const numbers = { ...l, number: given.named || !l.number ? given.number ?? l.number : l.number, phone: given.phone ?? l.phone };
       if (!given.more) return lookUp(t, numbers);
       t.context = { ...t.context, lookup: numbers }; // "…, kapra phata hua hai": the AI reads what else they said, and dispatch() uses the numbers for it
-    } else if (!busy && NO_NUMBER_RE.test(text)) return handoff(t, `A website visitor asks about an order (${l.why}) but does not have its number.${l.phone ? ` Their mobile number: ${l.phone}.` : ''} They wrote: "${l.said}"`, OWNER_HERE);
+    } else if (!busy && NO_NUMBER_RE.test(text)) return handoff(t, `A website visitor asks about an order (${l.why}) but does not have its number.${l.phone ? ` Their mobile number: ${l.phone}.` : ''} They wrote: "${l.said}"`, OWNER_HERE, true);
   }
 
   // P8.3: "status" / "mera order kahan hai" as the whole message never needs the model.
@@ -1018,12 +1020,16 @@ async function saveNeg(db: SupabaseClient, id: string | undefined, patch: Record
   await db.from('negotiations').update(patch).eq('id', id);
 }
 
-/** A person takes the chat: the bot goes quiet, the merchant is told why, the buyer is told someone will reply. */
-async function handoff(t: Turn, note = 'A conversation was handed off to a human.', line = fallbackText({ kind: 'handoff' })): Promise<void> {
+/**
+ * A person takes the chat: the bot goes quiet, the merchant is told why, the buyer is told someone will reply. Until the
+ * merchant opens it, it counts as unread: that is what puts it under "Chats waiting for your reply". `support`: it was
+ * about an order or a problem, not about buying, so Analytics does not call it a sale that was lost.
+ */
+async function handoff(t: Turn, note = 'A conversation was handed off to a human.', line = fallbackText({ kind: 'handoff' }), support = false): Promise<void> {
   // Hand back resumes here. Never `greeting`: that state means "a new contact" on a Business-app number.
   const resume = t.state === 'greeting' || t.state === 'handoff' ? 'browsing' : t.state;
   await t.db.from('conversations')
-    .update({ status: 'human_takeover', current_state: 'handoff', context: { ...t.context, resume_state: resume, at: now() } })
+    .update({ status: 'human_takeover', current_state: 'handoff', unread_count: t.unread + 1, context: { ...without(t.context, ['support']), resume_state: resume, at: now(), ...(support && !t.context.activeProductId ? { support: true } : {}) } })
     .eq('id', t.ctx.conversationId);
   await notify(t.db, t.ctx.merchantId, { type: 'takeover_request', title: 'Bot needs help', body: note, data: { conversationId: t.ctx.conversationId } });
   await sendLine(t.db, t.ctx, line);
@@ -1368,8 +1374,8 @@ async function lookUp(t: Turn, l: Lookup): Promise<void> {
   }
   t.context = without(t.context, ['lookup']);
   const found = await findOrder(t.db, t.ctx, l.number, l.phone);
-  if (found === 'stop') return handoff(t, `A website visitor asks about an order (${l.why}), but the order number and mobile number they gave do not belong together: ${l.number} and ${l.phone}. The bot told them nothing about any order. They wrote: "${l.said}"`, OWNER_HERE);
-  if (found === 'often') return handoff(t, `A website visitor asks about an order (${l.why}), number ${l.number}, mobile number ${l.phone}. That mobile number was asked about ${TRIES_PER_PHONE} times today, so the bot did not look it up again. They wrote: "${l.said}"`, OWNER_HERE);
+  if (found === 'stop') return handoff(t, `A website visitor asks about an order (${l.why}), but the order number and mobile number they gave do not belong together: ${l.number} and ${l.phone}. The bot told them nothing about any order. They wrote: "${l.said}"`, OWNER_HERE, true);
+  if (found === 'often') return handoff(t, `A website visitor asks about an order (${l.why}), number ${l.number}, mobile number ${l.phone}. That mobile number was asked about ${TRIES_PER_PHONE} times today, so the bot did not look it up again. They wrote: "${l.said}"`, OWNER_HERE, true);
   if (found === 'none') {
     t.context = { ...t.context, lookup: { why: l.why, said: l.said, at: now() } };
     return tell(t, 'Is order number aur mobile number ka koi order nahi mila. Dono dobara dekh kar bhej dein, ya "malik" likh dein.', true);
@@ -1380,7 +1386,7 @@ async function lookUp(t: Turn, l: Lookup): Promise<void> {
 
 /** The status, and nothing that is private: no name, address, phone, items or total. Cancelling or changing it is the merchant's. */
 async function tellKnown(t: Turn, o: FoundOrder, why: Why, said: string): Promise<void> {
-  if (why !== 'status') return handoff(t, `A website visitor wants to ${why} order ${o.order_number} (${STATUS_EN[o.status] ?? o.status}). It was not placed in this chat; they gave its number and mobile number. Call the customer before you do it. They wrote: "${said}"`, `Order ${o.order_number}: ${OWNER_HERE}`);
+  if (why !== 'status') return handoff(t, `A website visitor wants to ${why} order ${o.order_number} (${STATUS_EN[o.status] ?? o.status}). It was not placed in this chat; they gave its number and mobile number. Call the customer before you do it. They wrote: "${said}"`, `Order ${o.order_number}: ${OWNER_HERE}`, true);
   const status = `Aapka order ${o.order_number} ${STATUS_UR[o.status] ?? o.status} hai.`;
   const more = o.status === 'awaiting_payment' ? (o.payment_status === 'claimed' ? 'Screenshot mil chuka hai, verify kar ke confirm karte hain.' : 'Payment ka screenshot usi chat mein bhej dein jahan order kiya tha.')
     : o.status === 'dispatched' && o.eta_text?.trim() ? etaLine(o.eta_text) : null;
@@ -1390,13 +1396,13 @@ async function tellKnown(t: Turn, o: FoundOrder, why: Why, said: string): Promis
 /** Somebody who asks for a person, or has a problem, always reaches one, at once. On a website the bot also asks for what the owner will need. */
 async function needsOwner(t: Turn): Promise<void> {
   const note = `The customer asked for a person, or has a problem the bot cannot solve: "${clip(t.text)}"`;
-  if (!t.cc.website) return handoff(t, note);
+  if (!t.cc.website) return handoff(t, note, undefined, true);
   const given = withAsked(t, orderDetails(t.text, !t.lastOrder && !t.known)); // "mera 2500 wala order" is about the one we know
   t.context = without(t.context, ['lookup']);
   const found = given.number && given.phone ? await findOrder(t.db, t.ctx, given.number, given.phone) : null;
   const o = found && typeof found === 'object' ? found : t.known ?? t.lastOrder;
   return handoff(t, o ? `${note} Order ${o.order_number} (${STATUS_EN[o.status] ?? o.status}).` : `${note} The bot asked for the order number and mobile number.`,
-    `${OWNER_HERE} ${o ? 'Masla yahin detail se likh dein, taa ke jaldi hal ho.' : 'Masla kisi order ka hai to order number, mobile number aur masla yahin likh dein.'}`);
+    `${OWNER_HERE} ${o ? 'Masla yahin detail se likh dein, taa ke jaldi hal ho.' : 'Masla kisi order ka hai to order number, mobile number aur masla yahin likh dein.'}`, true);
 }
 
 // ── Fixed replies the code owns ──────────────────────────────────────────────

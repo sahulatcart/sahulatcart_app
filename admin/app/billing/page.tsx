@@ -134,7 +134,7 @@ export default function BillingPage() {
             </div>
             <button className="btn ghost" onClick={request} disabled={busy || want === b.plan}><Send aria-hidden /> Ask for this plan</button>
           </div>
-          {b.websiteBot !== 'hidden' && <div className="hint">Pro is coming soon. It also puts the bot on your own website: up to 3 websites, 3,000 messages a month.</div>}
+          {b.websiteBot !== 'hidden' && b.plan !== 'pro' && <div className="hint">Pro is coming soon. It also puts the bot on your own website: up to 3 websites, 3,000 messages a month.</div>}
           {s?.requestedPlan && <div className="hint">Requested: {humanize(s.requestedPlan)}. We apply it and confirm by notification.</div>}
         </div>
 
@@ -157,7 +157,7 @@ export default function BillingPage() {
                     <td className="nowrap">{i.website_messages ? dt(i.period_start) : <>{dt(i.period_start)} to {dt(i.period_end)}</>}</td>
                     <td>{i.website_messages ? `${i.website_messages.toLocaleString('en-PK')} extra website messages` : humanize(i.plan)}</td>
                     <td className="num strong">{rs(i.amount_paisa)}</td>
-                    <td><Pill kind={tone(i.status)}>{i.status}</Pill>{i.paid_at && <div className="hint">{dt(i.paid_at)}</div>}</td>
+                    <td><Pill kind={tone(i.status)}>{i.status === 'void' ? 'Cancelled' : humanize(i.status)}</Pill>{i.paid_at && <div className="hint">{dt(i.paid_at)}</div>}</td>
                     <td>
                       {i.status === 'due' ? (
                         <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>

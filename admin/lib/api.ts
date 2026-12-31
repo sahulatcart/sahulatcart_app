@@ -1,7 +1,21 @@
 // API client — same-origin (/api proxied to backend). Auth = Supabase JWT (Bearer).
 import { accessToken, getSupabase } from './supabase';
 
+/** What a page gets when the server was not reached: an answer like any other failure, so that no page forgets it. "Verify" once showed an order as paid while nothing had been saved. */
+const offline = (): Response => Response.json({ error: { code: 'OFFLINE', message: 'No connection, so nothing was saved. Check your internet and try again.' } }, { status: 503 });
+/** AppShell shows a line while the server cannot be reached. */
+const reached = (ok: boolean) => window.dispatchEvent(new CustomEvent('server-reached', { detail: ok }));
+
 export async function api(path: string, opts: RequestInit = {}): Promise<Response> {
+  const res = await call(path, opts).catch(offline);
+  if (typeof window !== 'undefined') {
+    const code = res.status === 502 || res.status === 503 ? ((await res.clone().json().catch(() => null)) as { error?: { code?: string } } | null)?.error?.code : null;
+    reached(code !== 'OFFLINE' && code !== 'PROXY');
+  }
+  return res;
+}
+
+async function call(path: string, opts: RequestInit): Promise<Response> {
   const token = await accessToken();
   const headers: Record<string, string> = { ...((opts.headers as Record<string, string>) || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;

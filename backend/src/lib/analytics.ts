@@ -10,9 +10,10 @@
 //   quiet   no order, the bot still has the chat, and the buyer has written nothing for 24 hours:
 //           WhatsApp's window has closed (`window_expires_at`), so the bot cannot write first
 //   open    no order yet and the window still open: still talking, so not an outcome
-// Two kinds of chat are left out: one still in `greeting` (nobody asked about buying; on a number
+// Three kinds of chat are left out: one still in `greeting` (nobody asked about buying; on a number
 // that is also on the WhatsApp Business app these are the merchant's friends), and one in
-// `completed` with no order in the period (talk about an older order, not a new sale).
+// `completed` with no order in the period (talk about an older order, not a new sale). So is one the
+// merchant has because of a problem or an older order (`context.support`, set at the hand-over).
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { startOfTodayKarachi } from './hours';
 import { karachiDate } from './usage';
@@ -27,7 +28,7 @@ export const isReportDays = (n: number): n is ReportDays => (REPORT_DAYS as read
 const DEAD = ['cancelled', 'returned'];
 
 export interface OrderRow { id: string; conversation_id: string | null; status: string; payment_method: string; payment_status: string; total: number; placed_at: string | null; created_at: string }
-export interface ChatRow { id: string; status: string; current_state: string; last_message_at: string | null; window_expires_at?: string | null }
+export interface ChatRow { id: string; status: string; current_state: string; last_message_at: string | null; window_expires_at?: string | null; context?: { support?: boolean } | null }
 export interface NegotiationRow { status: string; list_price: number; agreed_price: number | null }
 export interface ItemRow { order_id: string; name_snapshot: string; quantity: number; line_total: number }
 
@@ -87,6 +88,7 @@ export function buildReport(input: { days: ReportDays; now: Date; orders: OrderR
     if (sold.length) { count('closed', Math.max(...sold.map(at))); continue; }
     if (mine.length) { chats.lostWhy.cancelled += 1; count('lost', Math.max(...mine.map(at))); continue; }
     if (last < from || c.current_state === 'greeting' || c.current_state === 'completed') continue;
+    if (c.current_state === 'handoff' && c.context?.support) continue;
     if (c.status === 'human_takeover' || c.current_state === 'handoff') { chats.lostWhy.handedOver += 1; count('lost', last); continue; }
     // The window runs from the buyer's own last message; `last_message_at` also moves when the merchant writes.
     const windowEnd = c.window_expires_at ? new Date(c.window_expires_at).getTime() : last + WINDOW_MS;
@@ -168,7 +170,7 @@ export async function loadReport(db: SupabaseClient, merchantId: string, days: R
   const from = periodStart(days, now).toISOString();
   const [orders, chats, negotiations] = await Promise.all([
     all<OrderRow>((a, b) => db.from('orders').select('id, conversation_id, status, payment_method, payment_status, total, placed_at, created_at').eq('merchant_id', merchantId).not('order_number', 'is', null).gte('placed_at', from).order('id').range(a, b)),
-    all<ChatRow>((a, b) => db.from('conversations').select('id, status, current_state, last_message_at, window_expires_at').eq('merchant_id', merchantId).gte('last_message_at', from).order('id').range(a, b)),
+    all<ChatRow>((a, b) => db.from('conversations').select('id, status, current_state, last_message_at, window_expires_at, context').eq('merchant_id', merchantId).gte('last_message_at', from).order('id').range(a, b)),
     all<NegotiationRow>((a, b) => db.from('negotiations').select('status, list_price, agreed_price').eq('merchant_id', merchantId).gte('updated_at', from).order('id').range(a, b)),
   ]);
   return buildReport({ days, now, orders, chats, negotiations, items: await loadItems(db, merchantId, orders) });
@@ -190,7 +192,7 @@ const LATEST_ORDERS = 20;
 export async function loadWebsiteReport(db: SupabaseClient, merchantId: string, days: ReportDays, hosts: string[], now: Date = new Date()): Promise<WebsiteReport> {
   const from = periodStart(days, now).toISOString();
   const [chats, answered, placed] = await Promise.all([
-    all<WebChatRow>((a, b) => db.from('conversations').select('id, status, current_state, last_message_at, window_expires_at, site').eq('merchant_id', merchantId).eq('channel', 'website').gte('last_message_at', from).order('id').range(a, b)),
+    all<WebChatRow>((a, b) => db.from('conversations').select('id, status, current_state, last_message_at, window_expires_at, context, site').eq('merchant_id', merchantId).eq('channel', 'website').gte('last_message_at', from).order('id').range(a, b)),
     all<{ conversation_id: string }>((a, b) => db.from('messages').select('conversation_id').eq('merchant_id', merchantId).eq('sender', 'agent').gte('created_at', from).order('id').range(a, b)),
     all<WebOrderRow>((a, b) => db.from('orders').select('id, order_number, conversation_id, status, payment_method, payment_status, total, placed_at, created_at, delivery_name, delivery_phone').eq('merchant_id', merchantId).not('order_number', 'is', null).gte('placed_at', from).order('id').range(a, b)),
   ]);

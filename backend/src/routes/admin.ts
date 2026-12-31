@@ -10,7 +10,7 @@ import { computeReadiness } from '../lib/readiness';
 import { startOfTodayKarachi } from '../lib/hours';
 import { cancelOrder, markCodCollected, rejectPayment, verifyPayment, type ActionResult, type Actor } from '../orchestrator/payment-service';
 import { oneSaveAtATime } from '../lib/keyed-queue';
-import { canRead, forgetShops, viewFor, websiteAccess } from '../web-chat/access';
+import { canRead, forgetShops, openFor, viewFor, websiteAccess } from '../web-chat/access';
 import { signedScreenshotUrl } from '../whatsapp/media';
 import { sendText } from '../whatsapp/client';
 import { isWebVisitor } from '../web-chat/channel';
@@ -29,7 +29,8 @@ const startOfTodayUtc = (): string => {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())).toISOString();
 };
 
-const badField = (field: string) => ({ error: { code: 'BAD', message: `${field} is missing or invalid` } });
+const FIELD_NAME: Record<string, string> = { websiteAdvanceAbove: 'The amount for advance payment' };
+const badField = (field: string) => ({ error: { code: 'BAD', message: `${FIELD_NAME[field] ?? field} is missing or invalid` } });
 
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
   const db = getServiceClient();
@@ -186,16 +187,17 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/v1/admin/orders/:id/cancel', orderAction(true, (a, id, b) => cancelOrder(db, a, id, reason(b))));
 
   // ── Inbox / Conversations ──
-  /** The newest 50. `?channel=whatsapp|website` gives one inbox, with how many chats wait unread in each: visitors of a busy website must not push the WhatsApp buyers off the list. */
+  /** The newest 50, or `?limit=` up to 500 for "Show older chats". `?channel=whatsapp|website` gives one inbox, with how many chats wait unread in each: visitors of a busy website must not push the WhatsApp buyers off the list. */
   app.get('/api/v1/admin/conversations', async (req, reply) => {
     const mid = req.merchantCtx!.merchantId;
-    const { channel } = req.query as { channel?: string };
+    const { channel, limit } = req.query as { channel?: string; limit?: string };
+    const newest = Math.min(500, Math.max(50, Math.floor(Number(limit)) || 50));
     const one = channel === 'whatsapp' || channel === 'website' ? channel : null;
     let q = db.from('conversations').select('id, status, current_state, last_message_at, unread_count, channel, site, customers(name, wa_id, wa_opt_in_status, is_blocked)').eq('merchant_id', mid).neq('status', 'closed');
     if (one) q = q.eq('channel', one);
     const unread = (c: string) => db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('channel', c).neq('status', 'closed').gt('unread_count', 0);
     const [list, whatsapp, website] = await Promise.all([
-      q.order('last_message_at', { ascending: false, nullsFirst: false }).limit(50),
+      q.order('last_message_at', { ascending: false, nullsFirst: false }).limit(newest),
       one ? unread('whatsapp') : null,
       one ? unread('website') : null,
     ]);
@@ -255,7 +257,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(409).send({ error: { code: 'WINDOW_CLOSED', message: 'The buyer last messaged over 24 hours ago, so WhatsApp blocks replies until they message again. Call them instead.' } });
     }
     if (website && !(await canRead(db, mid, convo.data.site))) {
-      return reply.code(409).send({ error: { code: 'WEBSITE_OFF', message: 'The chat on that website is off, so the customer would not see your reply. Turn it on in Settings, or call them.' } });
+      return reply.code(409).send({ error: { code: 'WEBSITE_OFF', message: `The chat on that website is off, so the customer would not see your reply. ${openFor(await websiteAccess(db), mid) ? 'Turn it on in Settings, or call them.' : 'If they gave a phone number, call them.'}` } });
     }
     const num = convo.data?.whatsapp_number_id ? await db.from('whatsapp_numbers').select('phone_number_id').eq('id', convo.data.whatsapp_number_id).single() : { data: null };
     const phoneNumberId = website ? 'website' : num.data?.phone_number_id ?? (await db.from('whatsapp_numbers').select('phone_number_id').eq('merchant_id', mid).limit(1).maybeSingle()).data?.phone_number_id;

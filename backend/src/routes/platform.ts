@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { getServiceClient } from '../lib/supabase';
 import { forgetLogins, requirePlatformAdmin } from '../lib/auth';
-import { forgetShops } from '../web-chat/access';
+import { forgetShops, openFor, websiteAccess } from '../web-chat/access';
 import { periodMonth } from '../lib/usage';
 import { notify } from '../lib/notify';
 import { conversationsThisMonth, getSubscription, isPlan, markInvoicePaid, planPricePaisa } from '../lib/billing';
@@ -37,6 +37,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
       .order('created_at', { ascending: false })
       .limit(100);
     const rows = (merchants ?? []).filter((m) => !q || `${m.business_name ?? ''} ${m.email ?? ''} ${m.phone ?? ''}`.toLowerCase().includes(q));
+    const access = await websiteAccess(db);
     // A few small queries per shop; the console lists at most 100 shops and is opened by one person.
     const out = await Promise.all(rows.map(async (m) => {
       const [num, owner, conv, orders, usage, sub, convs, due] = await Promise.all([
@@ -61,7 +62,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
         plan: m.plan,
         createdAt: m.created_at,
         connection,
-        selling: sellingStatus({ merchant: m, subscription: sub, conversationsThisMonth: convs, connection }),
+        selling: sellingStatus({ merchant: m, subscription: sub, conversationsThisMonth: convs, connection, website: openFor(access, m.id as string) && (m.settings as { websiteChat?: { enabled?: unknown } } | null)?.websiteChat?.enabled === true }),
         subscription: sub ? { status: sub.status, plan: sub.plan, requestedPlan: sub.requested_plan, trialEndsAt: sub.trial_ends_at, currentPeriodEnd: sub.current_period_end } : null,
         dueInvoice: due.data ? { id: due.data.id, plan: due.data.plan, periodStart: due.data.period_start, periodEnd: due.data.period_end, amountPaisa: due.data.amount_paisa, reference: due.data.reference, claimedAt: due.data.claimed_at, websiteMessages: due.data.website_messages } : null,
         lastInboundAt: conv.data?.last_message_at ?? null,

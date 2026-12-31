@@ -29,26 +29,30 @@ export default function Inbox() {
   const [waiting, setWaiting] = useState<Record<Channel, number>>({ whatsapp: 0, website: 0 });
   const [sel, setSel] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
-  const [text, setText] = useState('');
+  // One per chat: a reply that was started for one customer must not wait in the next one's box.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const text = (sel && drafts[sel]) || '';
+  const setText = (v: string) => { if (sel) setDrafts((x) => ({ ...x, [sel]: v })); };
   const [busy, setBusy] = useState(false);
   const msgRef = useRef<HTMLDivElement>(null);
 
   const wanted = useRef<Channel>(channel);
   wanted.current = channel;
+  const [limit, setLimit] = useState(50);
   const loadConvos = useCallback(() => {
-    apiJson<{ conversations: Convo[]; unread?: Record<Channel, number> }>(`/api/v1/admin/conversations?channel=${channel}`).then((r) => {
+    apiJson<{ conversations: Convo[]; unread?: Record<Channel, number> }>(`/api/v1/admin/conversations?channel=${channel}&limit=${limit}`).then((r) => {
       if (wanted.current !== channel) return; // the answer for the other tab, late
       setConvos(r.conversations);
       if (r.unread) setWaiting(r.unread);
     }).catch(() => {});
-  }, [channel]);
+  }, [channel, limit]);
   useEffect(() => { apiJson<{ websiteBot?: WebsiteView }>('/api/v1/admin/me').then((r) => { const v = r.websiteBot ?? 'hidden'; setView(v); if (v !== 'hidden') setTabs(true); }).catch(() => {}); }, []);
-  const pick = (c: Channel) => { if (c === channel) return; setChannel(c); setConvos(null); setSel(null); setDetail(null); };
+  const pick = (c: Channel) => { if (c === channel) return; setChannel(c); setLimit(50); setConvos(null); setSel(null); setDetail(null); };
   const loadDetail = useCallback((id: string) => { apiJson<Detail>(`/api/v1/admin/conversations/${id}`).then(setDetail).catch(() => {}); }, []);
   useEffect(() => { loadConvos(); const t = setInterval(loadConvos, 5000); return () => clearInterval(t); }, [loadConvos]);
   // A link from the dashboard queue opens its chat. Read once on mount; useSearchParams would need a Suspense boundary.
   useEffect(() => { const c = new URLSearchParams(window.location.search).get('c'); if (c) { setDetail(null); setSel(c); } }, []);
-  useEffect(() => { if (!sel) return; loadDetail(sel); const t = setInterval(() => loadDetail(sel), 4000); return () => clearInterval(t); }, [sel, loadDetail]);
+  useEffect(() => { if (!sel) return; loadDetail(sel); const t = setInterval(() => { if (!document.hidden) loadDetail(sel); }, 4000); /* reading marks as read, so not while nobody looks */ return () => clearInterval(t); }, [sel, loadDetail]);
   // A chat opened by a link may be of the other list. A shop whose website bot was closed keeps its old website chats: they show their tab too.
   const of = detail?.conversation.channel;
   useEffect(() => { if (of === 'website') { setTabs(true); setChannel('website'); } }, [of]);
@@ -71,9 +75,12 @@ export default function Inbox() {
     if (!c || !sel) return;
     setConfirmBlock(false);
     setBusy(true);
+    const before = detail;
     setDetail((x) => x && x.conversation.customers ? { ...x, conversation: { ...x.conversation, customers: { ...x.conversation.customers, is_blocked: blocked } } } : x); // optimistic
     const r = await api(`/api/v1/admin/customers/${c.id}/${blocked ? 'block' : 'unblock'}`, { method: 'POST' });
-    setBusy(false); loadDetail(sel); loadConvos();
+    setBusy(false);
+    if (!r.ok) setDetail(before);
+    loadDetail(sel); loadConvos();
     if (!r.ok) toast(await apiError(r), 'error');
     else toast(blocked ? 'Customer blocked' : 'Customer unblocked', 'info', { label: 'Undo', onClick: () => setBlocked(!blocked) });
   }
@@ -142,6 +149,7 @@ export default function Inbox() {
             );
           })}
           {convos && convos.length === 0 && <EmptyState icon={MessagesSquare} title="No chats yet" hint={channel === 'website' ? 'Chats appear here when visitors write on your website.' : 'Conversations appear here when customers message your WhatsApp number.'} />}
+          {convos && convos.length >= limit && limit < 500 && <button type="button" className="btn subtle w-full" onClick={() => setLimit(limit + 50)}>Show older chats</button>}
           {!convos && [0, 1, 2, 3].map((i) => <div key={i} style={{ padding: '14px 16px' }}><div className="skeleton" style={{ height: 36 }} /></div>)}
         </div>
 

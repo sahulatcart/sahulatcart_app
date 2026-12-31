@@ -12,7 +12,7 @@ import Dialog from './Dialog';
  * 'hidden' nothing of it is shown anywhere.
  */
 export type WebsiteView = 'open' | 'locked' | 'hidden';
-interface Offer { plan: string; maxSites: number; messages: { limit: number } }
+interface Offer { plan: string; asked: boolean; maxSites: number; messages: { limit: number } }
 
 const PRODUCT_NAME = process.env.NEXT_PUBLIC_PRODUCT_NAME || 'Sahulatcart';
 
@@ -33,12 +33,14 @@ function Features({ offer }: { offer: Offer }) {
 }
 
 /** On Pro and not opened yet, buying is not what is missing. */
-function HowToGet({ plan, onGo }: { plan: string; onGo?: () => void }) {
+function HowToGet({ plan, asked, onGo }: { plan: string; asked: boolean; onGo?: () => void }) {
   const siteUrl = useSiteUrl();
+  if (asked && plan !== 'pro') return <span className="strong">{ASKED}</span>;
   return plan === 'pro'
     ? <a className="btn" href={`${siteUrl}/support.html`} target="_blank" rel="noreferrer">Contact {PRODUCT_NAME}</a>
     : <Link className="btn" href="/billing?plan=pro" onClick={onGo}>Ask for Pro</Link>;
 }
+export const ASKED = 'You asked for Pro. We will tell you when it is ready.';
 /** Pro is not sold yet, as on pricing.html. The day it is: "Buy Pro" here, in WebsiteBotRow, in Billing's hint and in routes/website-bot.ts. */
 export const lockedTitle = (plan: string): string => (plan === 'pro' ? `You are on Pro. ${PRODUCT_NAME} turns the website bot on for you` : 'The website bot comes with Pro. Pro is coming soon');
 
@@ -48,7 +50,7 @@ export function WebsiteBotInfo({ offer }: { offer: Offer }) {
   return (
     <>
       <button type="button" className="btn subtle icon-btn sm" onClick={() => setOpen(true)} aria-label="What the website bot can do"><Info aria-hidden /></button>
-      <Dialog open={open} onClose={() => setOpen(false)} title="What the website bot can do" actions={<HowToGet plan={offer.plan} onGo={() => setOpen(false)} />}>
+      <Dialog open={open} onClose={() => setOpen(false)} title="What the website bot can do" actions={<HowToGet plan={offer.plan} asked={offer.asked} onGo={() => setOpen(false)} />}>
         <Features offer={offer} />
       </Dialog>
     </>
@@ -66,7 +68,7 @@ export function WebsiteBotLocked({ children }: { children: ReactNode }) {
         <div className="card pad locked-card">
           <h2 className="m0"><Lock size={18} aria-hidden /> {lockedTitle(offer.plan)}</h2>
           <Features offer={offer} />
-          <div className="row between"><HowToGet plan={offer.plan} /><span className="hint">The page behind is an example.</span></div>
+          <div className="row between"><HowToGet plan={offer.plan} asked={offer.asked} /><span className="hint">The page behind is an example.</span></div>
         </div>
       )}
     </div>

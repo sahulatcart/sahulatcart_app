@@ -5,7 +5,7 @@ import { Copy, ExternalLink, Globe, Lock, OctagonPause, Plus, Send, Trash2 } fro
 import { api, apiError, apiJson, rs } from '../lib/api';
 import { ago } from '../lib/format';
 import { humanize, Pill } from './AppShell';
-import { lockedTitle, WebsiteBotInfo, type WebsiteView } from './WebsiteBotLocked';
+import { ASKED, lockedTitle, WebsiteBotInfo, type WebsiteView } from './WebsiteBotLocked';
 import { useSiteUrl } from './AuthLayout';
 import { ConfirmDialog } from './Dialog';
 import { useToast } from './Toast';
@@ -114,7 +114,7 @@ function PasteGuide({ line, site }: { line: string; site: string }) {
 interface Site { host: string; seenAt: string | null }
 interface Messages { used: number; limit: number; extra: number }
 const count = (x: number) => x.toLocaleString('en-PK');
-interface Mine { messages: Messages; advanceAbove: number | null; shopId: string; name: string; view: WebsiteView; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null })[]; maxSites: number }
+interface Mine { messages: Messages; advanceAbove: number | null; shopId: string; name: string; view: WebsiteView; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null; sells: number })[]; products: number; canEdit: boolean; asked: boolean; maxSites: number }
 
 /** "Working" once a page there has loaded the chat box. A week of silence may mean the line is gone, so the date is shown instead. */
 function Seen({ at }: { at: string | null }) {
@@ -155,9 +155,10 @@ function WebsitePayment({ saved, hasBank, codOn, onSaved }: { saved: number | nu
     <div className="mt-2">
       <div className="strong">Payment on your website</div>
       {!codOn && !hasBank && <div className="form-error" role="alert"><span>There is no way to pay: turn on cash on delivery in <Link className="link" href="/onboarding?step=payment">Setup</Link>, or add a bank account below. Until then the bot hands website orders to you.</span></div>}
-      {!hasBank ? <div className="help">Cash on delivery only. Add a bank account below, and customers can also pay in advance.</div> : (
+      {!hasBank && saved !== null && <div className="form-error" role="alert"><span>Orders above {rs(saved)} have to be paid in advance, and there is no bank account to pay into, so the bot hands them to you. Add one below, or empty the box here.</span></div>}
+      {!hasBank && saved === null ? <div className="help">Cash on delivery only. Add a bank account below, and customers can also pay in advance.</div> : (
         <>
-          <div className="help">{codOn ? 'Customers choose cash on delivery or bank transfer.' : 'Bank transfer only.'} For a bank transfer the bot gives your account and asks for a screenshot. Check your account before you verify it: a screenshot can be faked.</div>
+          {hasBank && <div className="help">{codOn ? 'Customers choose cash on delivery or bank transfer.' : 'Bank transfer only.'} For a bank transfer the bot gives your account and asks for a screenshot. Check your account before you verify it: a screenshot can be faked.</div>}
           {codOn && (
             <form className="row gap-1 mt-1" onSubmit={save}>
               <label className="m0" htmlFor="web-advance">Advance payment for orders above Rs</label>
@@ -171,7 +172,7 @@ function WebsitePayment({ saved, hasBank, codOn, onSaved }: { saved: number | nu
   );
 }
 
-/** The merchant's row in Settings → Bot. */
+/** The merchant's row in Settings → Bot. Nothing at all, not even while loading, for a shop that is not to know of it. */
 export function WebsiteBotRow({ botOn, codOn, hasBank }: { botOn: boolean; codOn: boolean; hasBank: boolean }) {
   const toast = useToast();
   const siteUrl = useSiteUrl();
@@ -179,30 +180,30 @@ export function WebsiteBotRow({ botOn, codOn, hasBank }: { botOn: boolean; codOn
   const [site, setSite] = useState('');
   const [justOn, setJustOn] = useState(false); // the address box takes the cursor only when the merchant has just switched it on
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const saving = useRef(false);
 
   // Read again when the merchant comes back from their own website: it may have been seen for the first time.
   useEffect(() => {
     const load = () => apiJson<Mine>('/api/v1/admin/website-bot').then((x) => { if (!saving.current) setB(x); });
-    load().catch(() => setFailed(true));
+    load().catch(() => undefined);
     const back = () => { if (document.visibilityState === 'visible') load().catch(() => undefined); };
     document.addEventListener('visibilitychange', back);
     return () => document.removeEventListener('visibilitychange', back);
   }, []);
 
   /** The page changes at once; if the server says no, it changes back. */
-  async function save(now: Mine, enabled: boolean, hosts: string[], ok: string): Promise<boolean> {
+  async function save(now: Mine, enabled: boolean, hosts: string[], ok: (after: Mine) => string): Promise<boolean> {
     setB({ ...now, enabled, sites: now.sites.filter((s) => hosts.includes(s.host)) });
     setBusy(true);
     saving.current = true;
-    const r = await api('/api/v1/admin/website-bot', { method: 'PUT', body: JSON.stringify({ enabled, sites: hosts }) }).catch(() => null);
+    const r = await api('/api/v1/admin/website-bot', { method: 'PUT', body: JSON.stringify({ enabled, sites: hosts, had: now.sites.map((s) => s.host) }) }).catch(() => null);
     saving.current = false;
     setBusy(false);
     if (!r?.ok) { setB(now); toast(r ? await apiError(r) : 'No connection. Try again.', 'error'); return false; }
-    setB((await r.json()) as Mine);
-    toast(ok, 'success');
+    const after = (await r.json()) as Mine;
+    setB(after);
+    toast(ok(after), 'success');
     return true;
   }
 
@@ -213,39 +214,55 @@ export function WebsiteBotRow({ botOn, codOn, hasBank }: { botOn: boolean; codOn
     toast('Name saved', 'success');
   }
 
-  if (!b && failed) return <div className="w-full"><div className="strong">Website bot</div><div className="hint">Could not be loaded. Reload the page to try again.</div></div>;
-  if (!b) return <div className="skeleton w-full" style={{ height: 44 }} />;
-
-  if (b.view === 'hidden') return null;
+  if (!b || b.view === 'hidden') return null;
   if (b.view === 'locked') {
     return (
-      <div className="setting-row wrap-sm w-full">
+      <div className="card-head bot-row"><div className="setting-row wrap-sm w-full">
         <div><div className="t">Website bot <WebsiteBotInfo offer={b} /></div><div className="d">The same bot, answering visitors on your own website.</div></div>
         <div className="locked-note">
           <span><Lock size={14} aria-hidden /> {b.plan === 'pro'
             ? <><a className="link" href={`${siteUrl}/support.html`} target="_blank" rel="noreferrer">Contact {PRODUCT_NAME}</a> for website bot activation</>
-            : <>Pro is coming soon. <Link className="link" href="/billing?plan=pro">Ask for Pro</Link></>}</span>
+            : b.asked ? ASKED : <>Pro is coming soon. <Link className="link" href="/billing?plan=pro">Ask for Pro</Link></>}</span>
           <Switch label={`Website bot, locked. ${lockedTitle(b.plan)}`} checked={false} locked />
         </div>
-      </div>
+      </div></div>
     );
   }
 
   const on = b.enabled;
-  const live = on && botOn && !b.unpaid;
+  const spent = b.messages.used >= b.messages.limit && !b.messages.extra;
+  const live = on && botOn && !b.unpaid && !spent && b.sites.length > 0;
+  const about = !on ? (b.canEdit ? 'Turn it on to answer visitors on your own website.' : 'It is off.')
+    : !botOn ? 'It starts once the WhatsApp bot above is active: both are one bot.'
+    : !b.sites.length ? 'It starts when a website is added below.'
+    : spent ? 'The messages of this month are used up, so website chats go to you.'
+    : 'Answers visitors on your website, with the same products, prices and stock.';
   const hosts = b.sites.map((s) => s.host);
   const line = `<script src="${siteUrl}/widget.js" data-shop="${b.shopId}" async></script>`;
   const todo = b.sites.find((s) => !s.seenAt)?.host;
-  const add = async () => { if (await save(b, true, [...hosts, site.trim()], 'Website added')) setSite(''); };
-  const remove = (host: string) => { setRemoving(null); void save(b, true, hosts.filter((h) => h !== host), `The bot no longer answers on ${host}`); };
+  const add = async () => {
+    const added = (after: Mine) => after.sites.find((s) => !hosts.includes(s.host));
+    if (await save(b, true, [...hosts, site.trim()], (after) => { const s = added(after); return s && s.sells < after.products ? `Website added. It sells ${s.sells} of your ${after.products} products: choose the others below` : 'Website added'; })) setSite('');
+  };
+  const remove = (host: string) => { setRemoving(null); void save(b, true, hosts.filter((h) => h !== host), () => `The bot no longer answers on ${host}`); };
+  // Staff see how it stands; only the owner or a manager can change it.
+  if (!b.canEdit) {
+    return (
+      <div className="card-head bot-row"><div className="w-full">
+        <div className="t">Website bot <span className={`pill ${live ? 'success' : 'neutral'} ml-1`}><span className="dot" aria-hidden />{live ? 'On' : on ? 'Waiting' : 'Off'}</span></div>
+        <div className="d">{about} Only the owner or a manager can change it.</div>
+        {on && b.sites.length > 0 && <ul className="site-list">{b.sites.map((s) => <li key={s.host}><div className="site-head"><a className="link" href={`https://${s.host}`} target="_blank" rel="noreferrer">{s.host}</a> <Seen at={s.seenAt} /></div></li>)}</ul>}
+      </div></div>
+    );
+  }
   return (
-    <div className="w-full">
+    <div className="card-head bot-row"><div className="w-full">
       <div className="setting-row">
         <div>
           <div className="t">Website bot <span className={`pill ${live ? 'success' : 'neutral'} ml-1`}><span className="dot" aria-hidden />{live ? 'On' : on ? 'Waiting' : 'Off'}</span></div>
-          <div className="d">{!on ? 'Turn it on to answer visitors on your own website.' : botOn ? 'Answers visitors on your website, with the same products, prices and stock.' : 'It starts once the WhatsApp bot above is active: both are one bot.'}</div>
+          <div className="d">{about}</div>
         </div>
-        <Switch label="Website bot" checked={on} busy={busy} onChange={(v) => { setJustOn(v); void save(b, v, hosts, v ? 'Website bot is on' : 'Website bot is off'); }} />
+        <Switch label="Website bot" checked={on} busy={busy} onChange={(v) => { setJustOn(v); void save(b, v, hosts, () => (v ? 'Website bot is on' : 'Website bot is off')); }} />
       </div>
       {on && (
         <div className="mt-2">
@@ -260,7 +277,7 @@ export function WebsiteBotRow({ botOn, codOn, hasBank }: { botOn: boolean; codOn
                   <button type="button" className="btn subtle icon-btn sm" disabled={busy} onClick={() => setRemoving(s.host)} aria-label={`Remove ${s.host}`}><Trash2 aria-hidden /></button>
                   <div className="site-more">
                     <SiteName host={s.host} saved={s.name ?? ''} shopName={b.name} onSave={(name) => rename(s.host, name)} />
-                    <Link className="link" href={`/catalog?site=${s.host}`}>Choose products<span className="sr-only"> for {s.host}</span></Link>
+                    <Link className={`link${s.sells ? '' : ' danger'}`} href={`/catalog?site=${s.host}`}>{s.sells ? `Sells ${s.sells} of ${b.products} products` : 'Sells nothing yet: choose products'}<span className="sr-only"> on {s.host}</span></Link>
                     <TestLink shopId={b.shopId} site={s.host} />
                   </div>
                 </li>
@@ -284,7 +301,7 @@ export function WebsiteBotRow({ botOn, codOn, hasBank }: { botOn: boolean; codOn
       <ConfirmDialog open={!!removing} onClose={() => setRemoving(null)} onConfirm={() => remove(removing!)} danger title={`Take ${removing} off the list?`} confirmLabel="Remove website">
         <p className="m0">The chat disappears from {removing} at once. Its chats and orders stay in your inbox and orders. If you add it again later, set its name again.</p>
       </ConfirmDialog>
-    </div>
+    </div></div>
   );
 }
 
@@ -297,9 +314,11 @@ export function useSoldOn() {
   const [hosts, setHosts] = useState<string[]>([]);
   const [soldOn, setSoldOn] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState(false);
+  const [canEdit, setCanEdit] = useState(true);
   const load = useCallback(async () => {
     const b = await apiJson<Mine>('/api/v1/admin/website-bot');
     if (b.view !== 'open' || !b.sites.length) return;
+    setCanEdit(b.canEdit);
     setSoldOn((await apiJson<{ soldOn: Record<string, string[]> }>('/api/v1/admin/website-bot/products')).soldOn);
     setHosts(b.sites.map((s) => s.host));
   }, []);
@@ -324,7 +343,7 @@ export function useSoldOn() {
   }
   /** For the product's row in the catalog; nothing when it is sold everywhere. */
   const where = (id: string) => { const on = hosts.filter((h) => isOn(id, h)); return on.length === hosts.length ? null : on.length ? `Only on ${on.join(', ')} and WhatsApp` : 'Only on WhatsApp'; };
-  return { hosts, busy, isOn, set, where };
+  return { hosts, busy: busy || !canEdit, canEdit, isOn, set, where };
 }
 type SoldOn = ReturnType<typeof useSoldOn>;
 
@@ -349,7 +368,7 @@ export function SiteProducts({ host, products, sold }: { host: string; products:
         {products.map((p) => (
           <li key={p.id} className="setting-row">
             <div><Link href={`/catalog/${p.id}`} className="link">{p.name}</Link><span className="d block">{rs(p.price)}</span></div>
-            <Switch label={`Sell ${p.name} on ${host}`} checked={sold.isOn(p.id, host)} onChange={(v) => void sold.set(host, [p.id], v)} />
+            <Switch label={`Sell ${p.name} on ${host}`} checked={sold.isOn(p.id, host)} busy={!sold.canEdit} onChange={(v) => void sold.set(host, [p.id], v)} />
           </li>
         ))}
       </ul>
@@ -389,7 +408,7 @@ function AccessFacts({ s }: { s: ShopAccess }) {
 }
 
 /** Open or close one shop. The page changes at once, back if the server says no; `busy` is the shop being saved. */
-function useOpenShop(onSaved: (shopId: string, open: boolean) => void): { busy: string | null; set: (shopId: string, name: string, open: boolean) => Promise<void> } {
+function useOpenShop(on: boolean, onSaved: (shopId: string, open: boolean) => void): { busy: string | null; set: (shopId: string, name: string, open: boolean) => Promise<void> } {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const set = async (shopId: string, name: string, open: boolean) => {
@@ -398,20 +417,20 @@ function useOpenShop(onSaved: (shopId: string, open: boolean) => void): { busy: 
     const r = await api(`/api/v1/platform/merchants/${shopId}/website-bot`, { method: 'PUT', body: JSON.stringify({ open }) }).catch(() => null);
     setBusy(null);
     if (!r?.ok) { onSaved(shopId, !open); return toast(r ? await apiError(r) : 'No connection. Try again.', 'error'); }
-    toast(open ? `Opened: ${name} now has the on/off button in Settings` : `Closed: ${name} sees the blurred button again`, 'success');
+    toast(open ? `Opened: ${name} can use the website bot${on ? ' now' : ' once you start it again for all shops'}` : `Closed: ${name} cannot use the website bot any more`, 'success');
   };
   return { busy, set };
 }
 
 /** The founders' switch for one shop, on its page in the console. */
 export function WebsiteBotShop({ shopId, name, bot, own, onSaved }: { shopId: string; name: string; bot: ShopWebsiteBot; own: { enabled?: boolean } | undefined; onSaved: (open: boolean) => void }) {
-  const { busy, set } = useOpenShop((_id, open) => onSaved(open));
+  const { busy, set } = useOpenShop(bot.on, (_id, open) => onSaved(open));
   return (
     <div className="card pad mt-2">
       <div className="setting-row">
         <div>
           <div className="t"><Globe size={16} aria-hidden /> Website bot</div>
-          <div className="d">{bot.open
+          <div className="d">{bot.open && !bot.on ? 'Open, but the owner sees nothing of it while it is stopped for every shop.' : bot.open
             ? `Open. The owner sees the on/off button, and has it ${own?.enabled ? 'on' : 'off'}. ${count(bot.messages.used)} of ${count(bot.messages.limit)} messages this month, ${count(bot.messages.extra)} extra left.`
             : `Closed. The owner sees a blurred button and “${bot.plan === 'pro' ? `Contact ${PRODUCT_NAME} for website bot activation` : 'Pro is coming soon. Ask for Pro'}”, once Access shows it to all merchants.`}</div>
           <div className="mt-1"><AccessFacts s={bot} /></div>
@@ -434,7 +453,7 @@ export function WebsiteBotShops() {
   const [saving, setSaving] = useState(false);
   const load = useCallback(() => apiJson<Shops>('/api/v1/platform/website-bot').then(setB).catch((e) => toast((e as Error).message, 'error')), [toast]);
   useEffect(() => { load(); }, [load]);
-  const { busy, set } = useOpenShop((id, open) => setB((x) => x && { ...x, shops: x.shops.map((s) => (s.id === id ? { ...s, open } : s)) }));
+  const { busy, set } = useOpenShop(!!b?.on, (id, open) => setB((x) => x && { ...x, shops: x.shops.map((s) => (s.id === id ? { ...s, open } : s)) }));
 
   async function setAll(on: boolean) {
     setSaving(true);

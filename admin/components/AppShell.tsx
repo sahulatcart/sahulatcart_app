@@ -65,6 +65,12 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
   const [platformUnread, setPlatformUnread] = useState(0);
   const [suspension, setSuspension] = useState<string | null>(null);
   const [website, setWebsite] = useState(websiteView);
+  const [unreachable, setUnreachable] = useState(false);
+  useEffect(() => {
+    const on = (e: Event) => setUnreachable(!(e as CustomEvent<boolean>).detail);
+    window.addEventListener('server-reached', on);
+    return () => window.removeEventListener('server-reached', on);
+  }, []);
 
   useEffect(() => {
     hasSession().then((ok) => { if (!ok) router.replace('/login'); else setReady(true); });
@@ -211,6 +217,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
           )}
         </header>
         <main id="main" className="content" tabIndex={-1}>
+          {unreachable && <div className="status-strip warning mb-2" role="alert"><span><span className="strong block">We cannot reach the server right now</span><span className="hint">What you see may be old, and nothing can be saved. This line goes away by itself.</span></span><button type="button" className="btn ghost sm" onClick={() => window.location.reload()}>Try again</button></div>}
           {suspension && <div className="callout" role="alert" style={{ marginBottom: 16, borderColor: 'var(--danger-border)', background: 'var(--danger-tint)' }}><div className="strong">This shop is suspended.</div><div className="hint">Reason: {suspension}. The bot is not replying and the portal is read-only. Contact support to resolve this.</div></div>}
           {children}
         </main>

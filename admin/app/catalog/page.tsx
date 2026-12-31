@@ -31,7 +31,7 @@ export default function Catalog() {
   const [details, setDetails] = useState<{ description: string; sku: string; negotiable: boolean; maxOff: string; minPrice: string } | null>(null);
   const [creating, setCreating] = useState(false);
 
-  const load = () => apiJson<{ products: P[] }>('/api/v1/admin/products').then((r) => setProducts(r.products)).catch(() => setProducts([]));
+  const load = () => apiJson<{ products: P[] }>('/api/v1/admin/products').then((r) => setProducts(r.products)).catch(() => undefined); // not "no products": the line above the page says that the server was not reached
   useEffect(() => { load(); }, []);
   // One of the shop's websites, or null for the catalog itself. "Choose products" in Settings opens it with ?site=.
   const sold = useSoldOn();
@@ -49,9 +49,10 @@ export default function Catalog() {
   // P5: a deleted product is hidden, never removed (orders reference it).
   async function remove(p: P) {
     setDel(null);
+    const before = products;
     setProducts((ps) => (ps ?? []).filter((x) => x.id !== p.id)); // optimistic: the row goes now
     const r = await api(`/api/v1/admin/products/${p.id}`, { method: 'DELETE' });
-    if (r.ok) toast('Product deleted', 'info'); else { toast(await apiError(r), 'error'); load(); }
+    if (r.ok) toast('Product deleted', 'info'); else { setProducts(before); toast(await apiError(r), 'error'); }
   }
   function add(e: React.FormEvent) {
     e.preventDefault();

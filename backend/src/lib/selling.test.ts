@@ -21,6 +21,12 @@ describe('sellingStatus', () => {
     expect(r.reason).toMatch(/reconnect/);
   });
 
+  it('a shop without WhatsApp whose website bot sells says so; a suspended one does not', () => {
+    expect(s({ connection: { status: 'none' }, website: true })).toMatchObject({ code: 'no_whatsapp', reason: 'No WhatsApp number connected yet. Its website bot sells' });
+    expect(s({ merchant: { status: 'suspended' }, website: true }).reason).toBe('Suspended from this console');
+    expect(s({ website: true }).reason).toBeNull();
+  });
+
   it('every WhatsApp state maps to one code', () => {
     expect(s({ connection: { status: 'none' } }).code).toBe('no_whatsapp');
     expect(s({ connection: { status: 'connecting' } }).code).toBe('connecting');

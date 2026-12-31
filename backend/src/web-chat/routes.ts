@@ -64,8 +64,8 @@ export function isJpeg(b: Buffer): boolean {
 }
 const KEY_RE = /^[0-9a-f]{64}$/;
 
-interface Chat { id: string; customer_id: string; status: string; current_state: string; context: Record<string, unknown> | null; customers: { is_blocked: boolean | null } | null }
-const CHAT_COLS = 'id, customer_id, status, current_state, context, customers(is_blocked)';
+interface Chat { id: string; customer_id: string; status: string; current_state: string; context: Record<string, unknown> | null; unread_count: number | null; customers: { is_blocked: boolean | null } | null }
+const CHAT_COLS = 'id, customer_id, status, current_state, context, unread_count, customers(is_blocked)';
 
 /** The visitor's chat at this shop, or null when they have not written yet. */
 async function chatOf(db: SupabaseClient, merchantId: string, waId: string, site: Site | null): Promise<Chat | null> {
@@ -276,7 +276,7 @@ async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: str
 /** One visitor may not use up the shop's AI budget: past the day's answers, the owner has the chat. */
 async function handToOwner(db: SupabaseClient, merchantId: string, chat: Chat, why: string): Promise<void> {
   logger.info({ conversationId: chat.id, why }, 'website chat handed to the owner');
-  await db.from('conversations').update({ status: 'human_takeover', current_state: 'handoff', context: { ...chat.context, resume_state: chat.current_state } }).eq('id', chat.id);
+  await db.from('conversations').update({ status: 'human_takeover', current_state: 'handoff', unread_count: (chat.unread_count ?? 0) + 1, context: { ...chat.context, resume_state: chat.current_state } }).eq('id', chat.id);
   await db.from('messages').insert({ conversation_id: chat.id, merchant_id: merchantId, direction: 'outbound', sender: 'bot', type: 'text', body: OWNER_WILL_REPLY, status: 'sent' });
   await notify(db, merchantId, {
     type: 'takeover_request',

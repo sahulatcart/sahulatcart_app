@@ -92,7 +92,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
     const data = first.data ?? changed?.data;
     if (!data) {
       const sub = await db.from('subscriptions').select('id').eq('merchant_id', mid).maybeSingle();
-      if (!sub.data) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'no subscription for this shop' } });
+      if (!sub.data) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'Your shop has no plan yet. Please contact us' } });
       return reply.send({ ok: true, requestedPlan: plan, unchanged: true });
     }
     await db.from('audit_log').insert({ merchant_id: mid, actor: 'merchant', user_id: req.merchantCtx!.memberId ?? null, action: 'plan_change_requested', entity: 'subscription', entity_id: data.id, diff: { plan } });

@@ -798,6 +798,24 @@ describe('the owner and the bot', () => {
     expect(db.rows('notifications').at(-1)!.body).toContain('from your website: 21 × Polo Shirt');
   });
 
+  it('a chat the bot gives to the owner is waiting there at once, and one they took over tells them of a new message, once', async () => {
+    const waiting = async () => (await app.inject({ method: 'GET', url: '/api/v1/admin/dashboard', headers: OWNER })).json().chatsWaiting;
+    await say('salam', { kind: 'greeting' });
+    await say('mera order kharab aya hai', { kind: 'order', needsHuman: true });
+    const chat = db.rows('conversations')[0]!;
+    expect([chat.unread_count, chat.context.support, await waiting()]).toEqual([1, true, 1]);
+    const told = () => db.rows('notifications').length;
+    const before = told();
+    await say('SC-1042');
+    expect(told()).toBe(before); // they have been told of this chat already
+    tick();
+    await app.inject({ method: 'GET', url: `/api/v1/admin/conversations/${chat.id}`, headers: OWNER }); // read
+    await say('koi hai?');
+    await say('hello?');
+    expect(told()).toBe(before + 1);
+    expect(db.rows('notifications').at(-1)).toMatchObject({ title: 'New message in a website chat you took over', body: expect.stringContaining('koi hai?') });
+  });
+
   it('every message that is counted gets an answer, also a second thank-you', async () => {
     const [first, second] = [await say('shukriya', {}), await say('shukriya', {})];
     expect(first.text).toContain('Shukriya');

@@ -11,7 +11,7 @@ import { getServiceClient } from '../lib/supabase';
 import { logger } from '../lib/logger';
 import { requirePlatformAdmin } from '../lib/auth';
 import { botMode, conversationsThisMonth, getSubscription, isUnpaid, planPricePaisa } from '../lib/billing';
-import { sitesOf, websiteAccess } from '../web-chat/access';
+import { openFor, sitesOf, websiteAccess } from '../web-chat/access';
 import { websiteMessages } from '../web-chat/messages';
 import { sellingStatus } from '../lib/selling';
 import { computeFloor } from '../negotiation';
@@ -80,7 +80,7 @@ export async function platformShopRoutes(app: FastifyInstance): Promise<void> {
       conversationsThisMonth: convs,
       limits: { conversations: PLANS[plan].conversations },
       botMode: botMode(m as { status?: string | null; settings?: { botEnabled?: boolean } | null }, sub, convs),
-      selling: sellingStatus({ merchant: m as { status?: string | null; settings?: { botEnabled?: boolean } | null }, subscription: sub, conversationsThisMonth: convs, connection: { status: connection.status, flagReason: connection.flagReason ?? null } }),
+      selling: sellingStatus({ merchant: m as { status?: string | null; settings?: { botEnabled?: boolean } | null }, subscription: sub, conversationsThisMonth: convs, connection: { status: connection.status, flagReason: connection.flagReason ?? null }, website: openFor(access, id) && (m.settings as { websiteChat?: { enabled?: unknown } } | null)?.websiteChat?.enabled === true }),
       impact: { liveChats: liveChats.count ?? 0, midCheckout: midCheckout.count ?? 0 },
       counts: { orders: ordersCount.count ?? 0, chats: chatsCount.count ?? 0, products: productsCount.count ?? 0 },
       websiteBot: { on: access.on || !access.saved, open: access.shops.includes(id), plan, unpaid: isUnpaid(sub), sites, messages },
