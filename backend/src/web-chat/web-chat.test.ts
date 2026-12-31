@@ -306,6 +306,123 @@ describe('paying in advance', () => {
   });
 });
 
+describe('support: an order placed somewhere else', () => {
+  const ASKS: Script = { kind: 'order', orderRequest: 'status' };
+  let phones = 0;
+  /** A number of its own per test: wrong tries are counted per number, over all chats. */
+  const phone = () => `92333000${String(++phones).padStart(4, '0')}`;
+  const typed = (p: string) => `0${p.slice(2, 5)}-${p.slice(5)}`;
+  function whatsappOrder(o: Record<string, unknown> = {}) {
+    const p = phone();
+    const buyer = db.add('customers', { merchant_id: ALI, wa_id: p, name: 'Kashif Mehmood' });
+    const chat = db.add('conversations', { merchant_id: ALI, customer_id: buyer.id, channel: 'whatsapp', status: 'bot_active', current_state: 'completed' });
+    return { p, order: db.add('orders', { merchant_id: ALI, customer_id: buyer.id, conversation_id: chat.id, order_number: 'SC-1042', status: 'dispatched', payment_method: 'cod', payment_status: 'cod_pending', total: 777700, delivery_name: 'Kashif Mehmood', delivery_phone: p, delivery_address: 'House 99', delivery_area: 'Model Town', delivery_city: 'Lahore', courier: 'TCS', tracking_ref: 'TRK-55', eta_text: null, placed_at: '2026-08-30T00:00:00Z', ...o }) };
+  }
+  const myChat = () => db.rows('conversations').find((c) => c.channel === 'website')!;
+  const note = () => db.rows('notifications').at(-1)!.body as string;
+
+  it('asks for the order number and the mobile number, then tells the status and nothing private', async () => {
+    const { p } = whatsappOrder();
+    const ask = await say('mera order kahan hai');
+    expect(ask.text).toMatch(/order number[^]*mobile number/);
+    h.reads = 0;
+    expect((await say('SC-1042')).text).toContain('mobile number bhi');
+    const told = await say(typed(p));
+    expect(told.text).toBe('Aapka order SC-1042 bhej diya gaya hai.');
+    expect(h.reads).toBe(0); // the two numbers never go to the AI
+    expect(JSON.stringify((await read()).json())).not.toMatch(/Kashif|House 99|Model Town|7777|TCS|TRK-55/);
+    // Asked again in this chat, it is known; and it is always the status of now.
+    db.rows('orders')[0]!.status = 'delivered';
+    expect((await say('ab kahan hai?', ASKS)).text).toBe('Aapka order SC-1042 deliver ho chuka hai.');
+  });
+
+  it('both in one message, an old SK- order, and an order the buyer placed with another number on it', async () => {
+    const a = whatsappOrder({ order_number: 'SK-1042', status: 'preparing' });
+    expect((await say(`order 1042 ka status, ${typed(a.p)}`, ASKS)).text).toBe('Aapka order SK-1042 tayyar ho raha hai.');
+    db.rows('orders')[0]!.delivery_phone = phone(); // a gift, say: the buyer's own WhatsApp number still opens it
+    key = 'c'.repeat(64); after = undefined;
+    expect((await say(`SK-1042 kahan hai? ${typed(a.p)}`, ASKS)).text).toContain('SK-1042 tayyar');
+  });
+
+  it('says the merchant’s own delivery estimate, and where a screenshot goes', async () => {
+    const { p, order } = whatsappOrder({ eta_text: '2 se 3 din' });
+    expect((await say(`SC-1042 ${p}`, ASKS)).text).toBe('Aapka order SC-1042 bhej diya gaya hai. Delivery ka andaza: 2 se 3 din.');
+    Object.assign(order, { status: 'awaiting_payment', payment_status: 'unpaid' });
+    expect((await say('payment kar di hai', { kind: 'order', orderRequest: 'paid' })).text).toContain('usi chat mein bhej dein jahan order kiya tha');
+  });
+
+  it('does not say which of the two is wrong, and after three tries the owner takes over', async () => {
+    const { p } = whatsappOrder();
+    const wrong = phone();
+    await say('mera order kahan hai');
+    const badPhone = (await say(`SC-1042 ${typed(wrong)}`)).text;
+    const badNumber = (await say(`SC-9999 ${typed(p)}`)).text;
+    expect(badPhone).toBe(badNumber);
+    expect(badPhone).toContain('koi order nahi mila');
+    expect((await say(`SC-1041 ${typed(p)}`)).text).toContain('Malik ko bata diya');
+    expect(myChat().status).toBe('human_takeover');
+    expect(note()).toContain('told them nothing');
+  });
+
+  it('a new chat for every guess does not help: the number is closed for the day', async () => {
+    const { p } = whatsappOrder();
+    for (let i = 0; i < 10; i++) {
+      key = i.toString(16).repeat(64); after = undefined;
+      expect((await say(`SC-${2000 + i} ${p}`, ASKS)).text).toContain('koi order nahi mila');
+    }
+    key = 'e'.repeat(64); after = undefined;
+    expect((await say(`SC-1042 ${p}`, ASKS)).text).toContain('Malik ko bata diya'); // even the right one
+  });
+
+  it('never finds another shop’s order', async () => {
+    const { p, order } = whatsappOrder();
+    order.merchant_id = OTHER;
+    expect((await say(`SC-1042 ${p}`, ASKS)).text).toContain('koi order nahi mila');
+  });
+
+  it('cancelling or changing it is the owner’s: nothing happens to the order', async () => {
+    const { p, order } = whatsappOrder({ status: 'confirmed' });
+    expect((await say('mera order cancel kar dein', { kind: 'order', orderRequest: 'cancel' })).text).toMatch(/^Order cancel karwane ke liye/);
+    expect((await say(`SC-1042 ${p}`)).text).toContain('Order SC-1042: Malik ko bata diya');
+    expect(order.status).toBe('confirmed');
+    expect(note()).toMatch(/wants to cancel order SC-1042 \(confirmed\)[^]*Call the customer[^]*mera order cancel kar dein/);
+  });
+
+  it('somebody without the number gets the owner', async () => {
+    await say('mera order kahan hai');
+    expect((await say('order number yaad nahi')).text).toContain('Malik ko bata diya');
+    expect(myChat().status).toBe('human_takeover');
+  });
+
+  it('a question in between is answered and the numbers asked for again; buying drops it', async () => {
+    await say('mera order kahan hai');
+    const answer = await say('delivery kitne din mein hoti hai?', { kind: 'shopping', reply: '2 se 3 din lagte hain.' });
+    expect(answer.text).toMatch(/din lagte hain[^]*order number/);
+    expect((await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' })).text).toContain('2500');
+    expect(myChat().context.lookup).toBeUndefined();
+  });
+
+  it('the order placed in this chat needs no numbers', async () => {
+    const back = await readBack();
+    await say('Confirm', {}, { buttonId: back.buttons![0]!.id });
+    expect((await say('mera order kahan hai')).text).toContain('Aapka order SC-1001 confirm ho chuka hai');
+    expect((await say('mera 2700 wala order kab tak aayega?', ASKS)).text).toContain('SC-1001');
+    expect((await say('SC-1042 kahan hai?', ASKS)).text).toContain('mobile number bhi'); // another one: not theirs yet
+  });
+
+  it('a problem goes to the owner at once, and the bot asks for what they will need', async () => {
+    const { p } = whatsappOrder({ status: 'delivered' });
+    expect((await say('shirt phati hui nikli', { kind: 'order', needsHuman: true })).text).toMatch(/Malik ko bata diya[^]*order number, mobile number aur masla/);
+    expect(myChat().status).toBe('human_takeover');
+    await say(`SC-1042 ${p}, bazu phata hua hai`); // stored for the owner, no reply from the bot
+    expect(db.rows('messages').at(-1)).toMatchObject({ direction: 'inbound', body: expect.stringContaining('bazu') });
+
+    key = 'd'.repeat(64); after = undefined;
+    expect((await say(`SC-1042 ${p} galat size aaya hai`, { kind: 'order', needsHuman: true })).text).toContain('Masla yahin detail se');
+    expect(note()).toContain('Order SC-1042 (delivered)');
+  });
+});
+
 describe('one number, three open orders', () => {
   const PHONE = '923017654321';
   const open = (n: number, o: { status?: string; channel?: string; phone?: string } = {}) => {

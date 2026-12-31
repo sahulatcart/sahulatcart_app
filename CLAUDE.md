@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **57 files, 860 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **58 files, 891 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -395,6 +395,15 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   orders above `settings.websiteAdvanceAbove` (paisa, null: never) take only a bank transfer, and one number
   can have three undelivered website orders; the fourth goes to the owner (`tooManyOpen()`). **Ask
   `kindsFor(t, total)`, never `t.pm.kinds`, whether an order may be cash on delivery.**
+- **An order placed somewhere else** (WhatsApp, another phone) is answered on the website only for its number
+  **and** the mobile number on it ([orchestrator/order-lookup.ts](backend/src/orchestrator/order-lookup.ts)):
+  order numbers count up, so one alone would open everybody's. The visitor gets its status and the merchant's
+  own estimate, never a name, address, item, total, courier or tracking number (the owner's decision,
+  2026-12-31). A mismatch never says which of the two is wrong; three tries a chat and ten a day per mobile
+  number, then the owner. Such an order is `t.known`, **never `t.lastOrder`**, because the code may cancel or
+  change that one: here both are the owner's. The two numbers are read by code, before the model.
+  WhatsApp chats never do this. `needsOwner()` hands a problem over at once and asks for the details in the
+  same message, so nobody has to answer a question before a person hears of it.
 - **A payment screenshot from the website** comes to `POST …/proof` as a JPEG the chat box made (at most 1600
   pixels, no photo location), is taken only while an order of that visitor waits for one, and is filed by
   `recordPaymentProof()`, as WhatsApp's are. No AI and no message of the allowance, so it works while the
@@ -408,7 +417,7 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   A pack is an **invoice with `website_messages` set**, claimed and marked paid like any other. It must
   never act as a plan's invoice: `runBillingJob()` leaves it out when it looks for unpaid ones, and
   `markInvoicePaid()` hands it to `pay_website_messages()`, which leaves plan and period alone. New code that
-  reads invoices has to choose. `answersPerAddressPerDay` is what keeps one person from using up a shop's month.
+  reads invoices has to choose. `answersPerAddressPerDay` is what keeps one person from using up a shop's month (`tooMany()` in `lib/too-many.ts`, in-process).
 - **Counted apart from WhatsApp:** `conversations.channel` (migration **0024**, apply before deploying),
   `WEBSITE_MESSAGES_PER_MONTH` in `shared/src/plans.ts`, the other limits in `LIMITS` in `routes.ts`. AI calls
   are counted under the number `web:<merchant id>`; it never adds to `outbound_count`, so the WhatsApp

@@ -6,6 +6,7 @@ import { serialize } from '../lib/keyed-queue';
 import { logger } from '../lib/logger';
 import { notify } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
+import { tooMany } from '../lib/too-many';
 import { fallbackText, ORDER_FLOW_STATES, runOrchestrator } from '../orchestrator/orchestrator';
 import { recordPaymentProof } from '../orchestrator/payment-service';
 import type { NormalizedMessage } from '../whatsapp/types';
@@ -51,18 +52,6 @@ const MAX_PROOF_BYTES = 2 * 1024 * 1024;
 const Proof = Incoming.pick({ id: true, after: true }).extend({ image: z.string().min(100).max(Math.ceil(MAX_PROOF_BYTES / 3) * 4) });
 const isJpeg = (b: Buffer): boolean => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
 const KEY_RE = /^[0-9a-f]{64}$/;
-
-// shortcut: in memory, so a restart forgets it and it holds for one backend instance only; move it to
-// Postgres together with the other in-process counters (CLAUDE.md, "Inbound message pipeline").
-const counts = new Map<string, { n: number; until: number }>();
-/** Counts one more under this key; true once that is over the limit. */
-function tooMany(key: string, limit: number, ms: number): boolean {
-  const now = Date.now();
-  if (counts.size > 10_000) for (const [k, v] of counts) if (v.until < now) counts.delete(k);
-  const c = counts.get(key);
-  if (!c || c.until < now) { counts.set(key, { n: 1, until: now + ms }); return false; }
-  return ++c.n > limit;
-}
 
 interface Chat { id: string; customer_id: string; status: string; current_state: string; context: Record<string, unknown> | null }
 const CHAT_COLS = 'id, customer_id, status, current_state, context';

@@ -2,6 +2,30 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-31 — Website chat: customer support, also for orders placed somewhere else (not deployed)
+
+**Asked:** the website bot should handle support, not only sell: somebody who ordered on WhatsApp asks on the
+website where the order is, and gets the answer. No courier and no tracking number.
+
+**Now.** "Mera order kahan hai?" with no order in the chat: the bot asks for the order number and the mobile
+number on it, checks that they belong together, and tells the status (and the merchant's own estimate, when
+there is one). Cancelling or changing such an order goes to the owner with a note. A problem ("phata hua
+nikla") reaches the owner at once, and the bot asks for the order number and the details in the same message.
+
+- **The order number alone is not proof**: they count up, so SC-1041 is somebody else's. Both are asked for,
+  the answer has nothing private in it, a mismatch does not say which is wrong, and wrong tries are counted
+  per chat and per mobile number (a new browser is a new chat, so the first alone would have been no limit).
+- **An order found this way must not become `lastOrder`**: that is the one a "haan" may cancel.
+- **"polo 2500 ka hai?" was first read as order number 2500** when the bot had just asked for one. A bare number
+  counts only alone, or next to "order" or "number".
+- **A question about an order does not turn a new visitor into a buyer who left**: the chat stays new, so
+  "Did not come back" on the Website page is not filled with support. A complaint still counts under "Sale not
+  made, handed to you", as it does for WhatsApp.
+
+**Checked:** 891 backend tests; the comparison of the mobile number and the limit per number were each removed
+once, and the tests failed; in a browser, with an order placed on WhatsApp. **Not checked:** the real AI. It has
+to see that "parcel nahi aaya abhi tak" is a problem and "parcel kab aayega" a question.
+
 ## 2026-12-31 — Website chat, step 3: the Website page, and which chat or order came from a website (not deployed)
 
 **Asked:** a dashboard that shows which orders came from the website and how many chats the bot handled.
