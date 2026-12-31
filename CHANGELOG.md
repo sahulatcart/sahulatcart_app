@@ -18,7 +18,8 @@ opened reads "Contact Sahulatcart" instead, and Access marks it "On Pro, not ope
 
 **Checked:** 915 backend tests; typecheck, lint, the portal's production build; in a browser as an opened shop, a
 Basic shop before and after the switch, and a Pro shop that is not opened; phone width and dark mode.
-**Before turning it on:** pricing.html still says Pro is "Coming soon".
+**pricing.html keeps "Coming soon" on Pro** (the owner's decision): the website bot is part of Pro, so it comes with
+Pro. The portal itself says "coming soon" nowhere: Billing takes a request for Pro today, which only tells the founders.
 
 ## 2026-12-31 — Website chat: a bug hunt (about 40 fixes), our logo on the button, two inboxes (not deployed)
 
