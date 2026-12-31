@@ -869,8 +869,9 @@ Rules that are easy to break:
   any non-terminal order can be cancelled. Dispatch tells the buyer through `notifyBuyer(…, 'order_sent')`:
   free text inside the 24-hour window, else the paid notice on the order page. Unpaid bank orders
   expire hourly in production ([lib/jobs.ts](backend/src/lib/jobs.ts), `settings.unpaidExpiryHours`
-  6–72, default 24); an order whose screenshot waits
-  for review is never expired, and after a refused one the buyer has the same hours again. Migration 0015.
+  6–72, default 24); an order with a
+  `payment_claims` row is never expired. Migration 0015. **Only a website order** is, after a refused screenshot, when no
+  new one comes within the same hours (the owner's decision, 2026-12-31); the refusal tells the visitor so.
 - Merchant input is validated in [lib/validation.ts](backend/src/lib/validation.ts) (product fields,
   negotiation defaults, settings). A price is never 0 and `maxDiscountPct` is 0–100 — a typo of 150
   would otherwise put every floor at Rs 0.

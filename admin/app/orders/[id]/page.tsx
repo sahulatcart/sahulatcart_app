@@ -165,7 +165,7 @@ export default function OrderDetail() {
               <div style={{ display: 'grid', gap: 10 }}>
                 <button className="btn ghost block" onClick={viewShot}><ImageIcon aria-hidden /> View screenshot</button>
                 <div className="grid-2 gap-1">
-                  <button className="btn" disabled={!claimed || busy} onClick={() => act('payment/verify', undefined, 'Payment verified')}><Check aria-hidden /> Verify</button>
+                  <button className="btn" disabled={!claimed || busy} onClick={() => act('payment/verify', undefined, d.website ? 'Payment verified. The customer is told in the chat' : 'Payment verified')}><Check aria-hidden /> Verify</button>
                   <button className="btn danger-ghost" disabled={!claimed || busy} onClick={() => { setReason(''); setAsk('reject'); }}><X aria-hidden /> Reject</button>
                 </div>
                 {!claimed && o.status === 'awaiting_payment' && <div className="hint">No payment screenshot to review yet.</div>}
@@ -211,8 +211,8 @@ export default function OrderDetail() {
       <ConfirmDialog open={ask === 'cancel'} onClose={() => setAsk(null)} onConfirm={() => { setAsk(null); act('cancel', undefined, 'Order cancelled'); }} title="Cancel this order?" confirmLabel="Cancel order" danger busy={busy}>
         <p className="m0">Its items go back into stock and the buyer is told {where}.</p>
       </ConfirmDialog>
-      <ConfirmDialog open={ask === 'reject'} onClose={() => setAsk(null)} onConfirm={() => { setAsk(null); act('payment/reject', { reason: reason.trim() }, 'Payment rejected'); }} title="Reject this payment?" confirmLabel="Reject payment" danger busy={busy}>
-        <p>The buyer is asked for a valid screenshot. The order stays open.</p>
+      <ConfirmDialog open={ask === 'reject'} onClose={() => setAsk(null)} onConfirm={() => { setAsk(null); act('payment/reject', { reason: reason.trim() }, d.website ? 'Payment rejected. The customer is told in the chat' : 'Payment rejected'); }} title="Reject this payment?" confirmLabel="Reject payment" danger busy={busy}>
+        <p>The buyer is asked for a valid screenshot. {d.website ? 'If none comes within the hours you set for unpaid orders in Settings (24 at first), the order is cancelled and its items go back into stock.' : 'The order stays open.'}</p>
         <div className="field mb-0">
           <label htmlFor="reject-reason">Reason for the buyer (optional)</label>
           <input id="reject-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="amount kam hai" maxLength={200} />

@@ -364,6 +364,7 @@ describe('paying in advance', () => {
     await picture();
     expect((await owner(`/orders/${order().id}/payment/reject`)).statusCode).toBe(200);
     expect(order().status).toBe('awaiting_payment');
+    expect(((await read()).json().messages as WebMessage[]).at(-1)!.text).toBe('Maazrat, order SC-1001 ka payment screenshot verify nahi ho saka. Baraye meharbani sahi screenshot yahan bhej dein. 24 ghante mein na aaya to order cancel ho jaye ga.');
     expect((await read()).json().proof).toBe('SC-1001');
   });
 

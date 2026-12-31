@@ -30,7 +30,8 @@ details on request also answered "kahan gaye mere paise?". Replaying a failed Wh
 a newer order, and two quick "haan" did the same on a website. Test the fix, not only the bug.
 
 **Rules that are new:** more than 20 pieces of one product on a website go to the owner; an order whose screenshot has
-arrived is cancelled only by the owner; after a refused screenshot the order expires after the shop's usual hours.
+arrived is cancelled only by the owner; after a refused screenshot a website order expires after the shop's usual hours,
+and the refusal says so in the chat (WhatsApp orders stay open, as before: the owner wants this on the website only).
 
 **Known and left:** a reload shows the newest 50 lines and one's own picture as text; small orders under many made-up
 numbers can still hold stock.

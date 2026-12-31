@@ -5,18 +5,11 @@ import { getServiceClient } from './supabase';
 import { logger } from './logger';
 import { notify } from './notify';
 import { runJob } from './job-runs';
-import { notifyBuyer, setCheckoutState } from '../orchestrator/payment-service';
-
-export const DEFAULT_UNPAID_EXPIRY_HOURS = 24;
-
-/** The merchant's `settings.unpaidExpiryHours`, 6–72 (validated on write), else the default. */
-export function unpaidExpiryHours(settings: unknown): number {
-  const v = (settings as { unpaidExpiryHours?: unknown } | null)?.unpaidExpiryHours;
-  return typeof v === 'number' && Number.isInteger(v) && v >= 6 && v <= 72 ? v : DEFAULT_UNPAID_EXPIRY_HOURS;
-}
+import { unpaidExpiryHours } from './validation';
+import { fromWebsite, notifyBuyer, setCheckoutState } from '../orchestrator/payment-service';
 
 /**
- * A bank-transfer order with no screenshot after the merchant's expiry hours, or with none since the merchant refused one, is cancelled: stock
+ * A bank-transfer order with no screenshot after the merchant's expiry hours is cancelled (on a website also one with none since the merchant refused one): stock
  * back, history row, the merchant told, the buyer told only while their window is open (a paid
  * template for a lapsed order is not worth Meta's rate). Idempotent — the cancel is a conditional
  * UPDATE on `status = 'awaiting_payment'`, so a second run finds nothing. Returns the ids cancelled.
@@ -42,9 +35,12 @@ export async function expireUnpaidOrders(db: SupabaseClient, now: Date = new Dat
       hoursByMerchant.set(o.merchant_id, hours);
     }
     if (new Date(o.placed_at).getTime() > now.getTime() - hours * 3_600_000) continue;
-    // A screenshot that arrived but was not reviewed yet is the merchant's to decide, never ours. After one that was refused, the buyer has the same hours again.
+    // A screenshot that arrived but was not reviewed yet is the merchant's to decide, never ours.
     const claims = await db.from('payment_claims').select('status, decided_at').eq('order_id', o.id);
     if (claims.error) continue; // looked at again in an hour
+    // One that was refused gives a website visitor the same hours again: a made-up picture must not hold stock for good.
+    // On WhatsApp the order stays the merchant's from the first screenshot on (the owner's decision, 2026-12-31).
+    if (claims.data.length && !(await fromWebsite(db, o))) continue;
     const since = now.getTime() - hours * 3_600_000;
     if ((claims.data as { status: string; decided_at: string | null }[]).some((c) => c.status !== 'rejected' || Date.parse(c.decided_at ?? '') > since)) continue;
     const reason = `payment not received in ${hours}h`;

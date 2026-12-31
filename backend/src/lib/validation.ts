@@ -90,3 +90,11 @@ export const invalidZoneField = firstInvalid({
   is_serviceable: bool,
   eta_text: optional((v) => v === '' || (typeof v === 'string' && v.length <= 80)),
 });
+
+export const DEFAULT_UNPAID_EXPIRY_HOURS = 24;
+
+/** The merchant's `settings.unpaidExpiryHours`, 6–72 (validated on write), else the default. */
+export function unpaidExpiryHours(settings: unknown): number {
+  const v = (settings as { unpaidExpiryHours?: unknown } | null)?.unpaidExpiryHours;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 6 && v <= 72 ? v : DEFAULT_UNPAID_EXPIRY_HOURS;
+}

@@ -3,6 +3,7 @@ import type { BotState } from '@app/shared';
 import { loadConfig } from '../config';
 import { logger } from '../lib/logger';
 import { notify } from '../lib/notify';
+import { unpaidExpiryHours } from '../lib/validation';
 import { sendDocument, sendTemplate, sendText, type SendResult } from '../whatsapp/client';
 import { canRead } from '../web-chat/access';
 import { isWebVisitor } from '../web-chat/channel';
@@ -77,6 +78,13 @@ export async function transition(db: SupabaseClient, a: Actor, orderId: string, 
   if (data) return { order: data as OrderRow };
   const exists = await db.from('orders').select('id').match({ id: orderId, merchant_id: a.merchantId }).maybeSingle();
   return exists.data ? { ok: false, status: 409, message: t.conflict } : { ok: false, status: 404, message: 'Order not found' };
+}
+
+/** Was this order placed in the chat on a website? Nobody there has proven who they are. */
+export async function fromWebsite(db: SupabaseClient, order: Pick<OrderRow, 'conversation_id'>): Promise<boolean> {
+  if (!order.conversation_id) return false;
+  const { data } = await db.from('conversations').select('channel').eq('id', order.conversation_id).maybeSingle();
+  return data?.channel === 'website';
 }
 
 /** The buyer's chat, its number and whether their 24-hour window is still open. */
@@ -271,7 +279,13 @@ export async function rejectPayment(db: SupabaseClient, a: Actor, orderId: strin
     db.from('payments').update({ status: 'failed', rejection_reason: why }).eq('order_id', orderId),
     db.from('payment_claims').update({ status: 'rejected', rejection_reason: why, decided_at: now, decided_by_user_id: a.memberId ?? null }).eq('order_id', orderId).eq('status', 'claimed'),
   ]);
-  await notifyBuyer(db, r.order, `Maazrat, payment verify nahi ho saka${why ? ` (wajah: ${why})` : ''}. Baraye meharbani sahi screenshot dobara bhej dein.`, null, 'payment_update');
+  const because = why ? ` (wajah: ${why})` : '';
+  let text = `Maazrat, payment verify nahi ho saka${because}. Baraye meharbani sahi screenshot dobara bhej dein.`;
+  if (await fromWebsite(db, r.order)) { // there the order is cancelled when none comes (lib/jobs.ts), so they are told by when
+    const m = await db.from('merchants').select('settings').eq('id', a.merchantId).maybeSingle();
+    text = `Maazrat, order ${r.order.order_number ?? ''} ka payment screenshot verify nahi ho saka${because}. Baraye meharbani sahi screenshot yahan bhej dein. ${unpaidExpiryHours(m.data?.settings)} ghante mein na aaya to order cancel ho jaye ga.`;
+  }
+  await notifyBuyer(db, r.order, text, null, 'payment_update');
   await setCheckoutState(db, r.order, 'awaiting_payment_proof'); // accept a new screenshot
   return { ok: true };
 }
