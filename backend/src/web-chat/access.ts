@@ -4,24 +4,26 @@ import { serialize } from '../lib/keyed-queue';
 import { logger } from '../lib/logger';
 
 /**
- * The founders' switch for the website chat, kept in `platform_settings` under one key: a switch for
- * every shop at once, and the shops it is open for. No row, or a broken one, means closed.
+ * The founders' switches for the website chat, kept in `platform_settings` under one key: a stop for every
+ * shop at once, the shops it is open for, and whether the other shops are shown what they do not have.
+ * No row, or a broken one, means closed, and shown to nobody.
  */
-export interface WebsiteAccess { on: boolean; shops: string[]; /** False until a founder has saved it once. */ saved: boolean }
+export interface WebsiteAccess { on: boolean; shops: string[]; announced: boolean; /** False until a founder has saved it once. */ saved: boolean }
 const KEY = 'website_chat';
 
 /** Throws when the database did not answer: that is not "closed". */
 export async function websiteAccess(db: SupabaseClient): Promise<WebsiteAccess> {
   const { data, error } = await db.from('platform_settings').select('value').eq('key', KEY).maybeSingle();
   if (error) throw new Error(`website chat switch not read: ${error.message}`);
-  const v = data?.value as { on?: unknown; shops?: unknown } | null | undefined;
-  return { on: v?.on === true, shops: Array.isArray(v?.shops) ? v.shops.filter((x): x is string => typeof x === 'string') : [], saved: !!data };
+  const v = data?.value as { on?: unknown; shops?: unknown; announced?: unknown } | null | undefined;
+  return { on: v?.on === true, shops: Array.isArray(v?.shops) ? v.shops.filter((x): x is string => typeof x === 'string') : [], announced: v?.announced === true, saved: !!data };
 }
 
 /** One change at a time: two shops opened in quick succession would otherwise each write a list without the other. */
-export async function changeWebsiteAccess(db: SupabaseClient, by: string | null, change: (now: WebsiteAccess) => { on: boolean; shops: string[] }): Promise<void> {
+export async function changeWebsiteAccess(db: SupabaseClient, by: string | null, change: (now: WebsiteAccess) => Partial<Omit<WebsiteAccess, 'saved'>>): Promise<void> {
   await serialize('website-access', async () => {
-    const value = change(await websiteAccess(db));
+    const now = await websiteAccess(db);
+    const value = { on: now.on, shops: now.shops, announced: now.announced, ...change(now) };
     const { error } = await db.from('platform_settings').upsert({ key: KEY, value, updated_at: new Date().toISOString(), updated_by: by }, { onConflict: 'key' });
     if (error) throw new Error(`website chat switch not saved: ${error.message}`);
     forgetShops();
@@ -29,6 +31,10 @@ export async function changeWebsiteAccess(db: SupabaseClient, by: string | null,
 }
 
 export const openFor = (a: WebsiteAccess, merchantId: string): boolean => a.on && a.shops.includes(merchantId);
+
+/** What the shop sees of it in the portal: everything, the same places blurred with "Buy Pro", or nothing at all. */
+export type WebsiteView = 'open' | 'locked' | 'hidden';
+export const viewFor = (a: WebsiteAccess, merchantId: string): WebsiteView => (openFor(a, merchantId) ? 'open' : a.announced ? 'locked' : 'hidden');
 
 export interface Site { host: string; /** Shown to its visitors; null means the shop's own name. */ name: string | null; /** When a page there last loaded the chat box; null means never. */ seenAt: string | null }
 export interface Shop { merchantId: string; name: string; sites: Site[] }

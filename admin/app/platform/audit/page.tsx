@@ -34,6 +34,8 @@ const ACTIONS: Record<string, string> = {
   website_bot_closed: 'Website bot closed for a shop',
   website_bot_on: 'Website bot turned on for all shops',
   website_bot_off: 'Website bot turned off for all shops',
+  website_bot_announced: 'Website bot shown to all merchants',
+  website_bot_hidden: 'Website bot hidden from other merchants',
   purge_logs: 'Old logs purged',
   purge_payment_screenshots: 'Old payment screenshots purged',
 };

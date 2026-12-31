@@ -41,12 +41,12 @@ const settings = (id: string) => db.rows('merchants').find((m) => m.id === id)!.
 
 describe('the merchant’s button', () => {
   it('is locked until the founders open the shop, and the server refuses it too', async () => {
-    expect(await mine()).toEqual({ open: false, shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, advanceAbove: null, sites: [], messages: { used: 0, limit: 3000, extra: 0 }, maxSites: 3 });
+    expect(await mine()).toEqual({ view: 'hidden', shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, advanceAbove: null, sites: [], messages: { used: 0, limit: 3000, extra: 0 }, maxSites: 3 });
     const r = await turnOn('owner');
-    expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'Upgrade to Pro to use the bot on your website' }]);
+    expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'Buy Pro to use the website bot' }]);
     // Being on Pro does not open it either: only the founders do.
     db.add('subscriptions', { merchant_id: ALI, plan: 'pro', status: 'active' });
-    expect(await mine()).toMatchObject({ open: false, plan: 'pro' });
+    expect(await mine()).toMatchObject({ view: 'hidden', plan: 'pro' });
     expect((await turnOn('owner')).json().error.message).toBe('Contact Sahulatcart for website bot activation');
     // Nor through the general settings route.
     expect((await call('owner', 'PATCH', '/admin/settings', { settings: { websiteChat: { enabled: true } } })).statusCode).toBe(400);
@@ -55,7 +55,7 @@ describe('the merchant’s button', () => {
 
   it('works for the opened shop only, from the first moment, and keeps the other settings', async () => {
     expect((await open(ALI)).statusCode).toBe(200);
-    expect([(await mine()).open, (await mine('other')).open]).toEqual([true, false]);
+    expect([(await mine()).view, (await mine('other')).view]).toEqual(['open', 'hidden']);
     expect((await turnOn('other')).statusCode).toBe(403);
 
     expect(await icon('https://ali.pk')).toBe(403); // opened, but the owner has not turned it on
@@ -214,9 +214,9 @@ describe('the Website page', () => {
 
   it('is there for the whole shop once it is open, and in the menu only then', async () => {
     const menu = async (who: string) => (await call(who, 'GET', '/admin/me')).json().websiteBot;
-    expect([(await report('staff')).statusCode, (await report('other')).statusCode, await menu('staff'), await menu('other')]).toEqual([200, 403, true, false]);
+    expect([(await report('staff')).statusCode, (await report('other')).statusCode, await menu('staff'), await menu('other')]).toEqual([200, 403, 'open', 'hidden']);
     await open(ALI, false);
-    expect([(await report()).statusCode, await menu('owner')]).toEqual([403, false]);
+    expect([(await report()).statusCode, await menu('owner')]).toEqual([403, 'hidden']);
   });
 
   it('offers the same periods as Analytics', async () => {
@@ -311,6 +311,26 @@ describe('the founders’ switches', () => {
     expect(db.rows('audit_log').map((a) => [a.action, a.merchant_id, a.user_id])).toEqual([['website_bot_opened', ALI, 'u-founder'], ['website_bot_closed', ALI, 'u-founder']]);
   });
 
+  it('nobody else knows it exists until the founders show it; then the others see it locked, and nothing opens by that', async () => {
+    const sees = async (who: string) => [(await mine(who)).view, (await call(who, 'GET', '/admin/me')).json().websiteBot, (await call(who, 'GET', '/admin/billing')).json().websiteBot];
+    const announce = (announced: boolean, who = 'founder') => call(who, 'PUT', '/platform/website-bot', { announced });
+    await open(ALI);
+    expect([await sees('owner'), await sees('other')]).toEqual([['open', 'open', 'open'], ['hidden', 'hidden', 'hidden']]);
+    expect((await announce(true, 'owner')).statusCode).toBe(403);
+    expect((await announce(true)).statusCode).toBe(200);
+    expect([await sees('owner'), await sees('other')]).toEqual([['open', 'open', 'open'], ['locked', 'locked', 'locked']]);
+    expect([(await turnOn('other')).statusCode, (await call('other', 'GET', '/admin/website-bot/report')).statusCode]).toEqual([403, 403]);
+    // The other switches keep it as it is, and it keeps them.
+    await open(ALI, false);
+    await open(ALI);
+    await call('founder', 'PUT', '/platform/website-bot', { on: false });
+    await call('founder', 'PUT', '/platform/website-bot', { on: true });
+    expect((await call('founder', 'GET', '/platform/website-bot')).json()).toMatchObject({ on: true, announced: true, shops: [{ open: true }, { open: false }] });
+    await announce(false);
+    expect([await sees('owner'), await sees('other')]).toEqual([['open', 'open', 'open'], ['hidden', 'hidden', 'hidden']]);
+    expect((await call('founder', 'PUT', '/platform/website-bot', {})).statusCode).toBe(400);
+  });
+
   it('closing a shop, or switching all off, stops a chat that was working at once', async () => {
     await open(ALI);
     await turnOn('owner');
@@ -323,7 +343,7 @@ describe('the founders’ switches', () => {
     expect(await icon('https://ali.pk')).toBe(403);
     // Opening another shop meanwhile must not switch everything back on.
     await open(OTHER);
-    expect((await call('founder', 'GET', '/platform/website-bot')).json()).toEqual({ on: false, shops: [
+    expect((await call('founder', 'GET', '/platform/website-bot')).json()).toEqual({ on: false, announced: false, shops: [
       { id: ALI, name: 'Ali Garments', open: true, plan: 'pilot', unpaid: false, sites: [{ host: 'ali.pk', seenAt: expect.any(String) }] },
       { id: OTHER, name: 'Other', open: true, plan: 'pilot', unpaid: false, sites: [] },
     ] });

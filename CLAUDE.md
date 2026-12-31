@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **58 files, 914 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **58 files, 915 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -357,16 +357,22 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   store, log or put the key in a URL. `isWebVisitor()` in [web-chat/channel.ts](backend/src/web-chat/channel.ts)
   is the one test for the channel; inside a turn it is `cc.website`.
 - **Two switches, and anything missing means off:** `platform_settings` key `website_chat`
-  (`{ on, shops: [merchant id] }`, the founders') and `merchants.settings.websiteChat`
+  (`{ on, shops: [merchant id], announced }`, the founders') and `merchants.settings.websiteChat`
   (`{ enabled }`). The chat also needs `botEnabled`, a shop that is not suspended and one that has paid
   (`isUnpaid()`), and answers only a page whose `Origin` is one of its websites (www or not) or our own test page
   ([site/chat-test.html](site/chat-test.html)`?shop=<id>`, unlinked and noindex). [web-chat/access.ts](backend/src/web-chat/access.ts)
   holds all of it; the answer is cached for 30 s, so a route that changes either switch must call
   `forgetShops()`.
 - **The plan never opens the bot; the founders' switch does** (the owner's decision, 2026-12-30). It is sold
-  as part of Pro, so a closed shop that is not on Pro reads "Upgrade to Pro", but a founder may open any
-  shop and a Pro shop stays closed until one does. Access marks an open shop that is not on Pro; changing a
-  plan does not close it.
+  as part of Pro, so a closed shop that is not on Pro reads "Buy Pro", but a founder may open any
+  shop and a Pro shop stays closed until one does. Access marks an open shop that is not on Pro, and a Pro shop
+  that is not open; changing a plan does not close it.
+- **What a shop sees is `viewFor()`** (`web-chat/access.ts`): `open` everything, `locked` the same places blurred with
+  the offer ([components/WebsiteBotLocked.tsx](admin/components/WebsiteBotLocked.tsx): Settings row with an info
+  button, Website page, Website inbox), `hidden` nothing at all. Closed shops are `hidden` until a founder turns on
+  "Show it to all merchants" (`announced`), so that it can be tested on live unseen. That switch never gives the bot
+  to anybody. A new part of the website bot in the portal has to ask for the view. The blurred pages show made-up
+  numbers, are `inert` and say that they are an example. The feature list there must name only what is built.
 - **A shop's websites are rows of `website_sites`** (0024), at most `WEBSITES_PER_SHOP` (3). `host` is the
   primary key, so the database refuses an address another shop has (409 `website_in_use`); social and
   marketplace hosts are refused by name (`NOT_OWN_SITE`). `last_seen_at` is written by `markSeen()` when a
@@ -431,7 +437,7 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
 - **The Website page** (`admin/app/website`, `GET /admin/website-bot/report`) is the Analytics report over website
   chats only: `loadWebsiteReport()` feeds the same `buildReport()`, and both pages draw it with
   [components/ReportParts.tsx](admin/components/ReportParts.tsx). It is in the menu only for a shop the founders
-  opened (`websiteBot` on `GET /admin/me`). Inbox and Orders name the website of a chat or an order
+  opened, or with a lock (`websiteBot` on `GET /admin/me`). Inbox and Orders name the website of a chat or an order
   (`conversations.channel` / `site`); the inbox's 24-hour block is WhatsApp's and skips website chats. The inbox
   is two lists (`GET /admin/conversations?channel=`), 50 chats each: one list let visitors push buyers off it.
   **When a website chat is off, nobody reads what is written to it**: a reply is refused (409 `WEBSITE_OFF`) and

@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowLeft, Ban, Bot, Globe, Hand, MessagesSquare, Send, 
 import AppShell, { EmptyState, PageHead, humanize } from '../../components/AppShell';
 import { api, apiError, apiJson, dt } from '../../lib/api';
 import { useToast } from '../../components/Toast';
+import { WebsiteBotLocked, type WebsiteView } from '../../components/WebsiteBotLocked';
 import { ConfirmDialog } from '../../components/Dialog';
 import { ago, phone } from '../../lib/format';
 
@@ -12,7 +13,9 @@ interface Convo { id: string; status: string; current_state: string; last_messag
 interface Msg { direction: string; sender: string; body: string; status: string; created_at: string }
 interface Detail { conversation: { id: string; status: string; window_expires_at: string | null; channel?: string; site?: string | null; customers: Customer | null }; messages: Msg[] }
 
-/** WhatsApp and website chats are two lists: a busy website would push the WhatsApp buyers off one. Tabs only for a shop with the website bot. */
+/** Made-up chats, for the blurred website list of a shop that does not have the website bot. */
+const EXAMPLE = [['Ahmed', 'Bot · Completed · 4 min ago'], ['Website visitor', 'Bot · Negotiating · 12 min ago'], ['Sana', 'Bot · Completed · 1 h ago'], ['Bilal', 'You · Handoff · 2 h ago'], ['Website visitor', 'Bot · Browsing · 3 h ago'], ['Hina', 'Bot · Completed · 5 h ago'], ['Usman', 'Bot · Completed · 8 h ago']] as const;
+/** WhatsApp and website chats are two lists: a busy website would push the WhatsApp buyers off one. Tabs only where the website bot is shown. */
 type Channel = 'whatsapp' | 'website';
 const CHANNELS: { id: Channel; label: string }[] = [{ id: 'whatsapp', label: 'WhatsApp' }, { id: 'website', label: 'Website' }];
 const initials = (s: string) => (s || '?').trim().slice(0, 1).toUpperCase();
@@ -21,6 +24,7 @@ export default function Inbox() {
   const toast = useToast();
   const [convos, setConvos] = useState<Convo[] | null>(null);
   const [channel, setChannel] = useState<Channel>('whatsapp');
+  const [view, setView] = useState<WebsiteView>('hidden');
   const [tabs, setTabs] = useState(false);
   const [waiting, setWaiting] = useState<Record<Channel, number>>({ whatsapp: 0, website: 0 });
   const [sel, setSel] = useState<string | null>(null);
@@ -38,7 +42,7 @@ export default function Inbox() {
       if (r.unread) setWaiting(r.unread);
     }).catch(() => {});
   }, [channel]);
-  useEffect(() => { apiJson<{ websiteBot?: boolean }>('/api/v1/admin/me').then((r) => setTabs(r.websiteBot === true)).catch(() => {}); }, []);
+  useEffect(() => { apiJson<{ websiteBot?: WebsiteView }>('/api/v1/admin/me').then((r) => { const v = r.websiteBot ?? 'hidden'; setView(v); if (v !== 'hidden') setTabs(true); }).catch(() => {}); }, []);
   const pick = (c: Channel) => { if (c === channel) return; setChannel(c); setConvos(null); setSel(null); setDetail(null); };
   const loadDetail = useCallback((id: string) => { apiJson<Detail>(`/api/v1/admin/conversations/${id}`).then(setDetail).catch(() => {}); }, []);
   useEffect(() => { loadConvos(); const t = setInterval(loadConvos, 5000); return () => clearInterval(t); }, [loadConvos]);
@@ -100,7 +104,19 @@ export default function Inbox() {
           ))}
         </div>
       )}
-      <div className={`card inbox ${sel ? 'has-sel' : ''}`}>
+      {/* A shop that had the bot before keeps its old website chats: then the list itself is shown. */}
+      {channel === 'website' && view === 'locked' && convos?.length === 0 && !sel ? (
+        <WebsiteBotLocked>
+          <div className="card inbox">
+            <div className="convo-list">
+              {EXAMPLE.map(([who, meta], i) => (
+                <div key={i} className="convo"><div className="avatar">{initials(who)}</div><div className="fill"><span className="who">{who}</span><div className="meta">{meta}</div><div className="meta"><Globe aria-hidden /> your-shop.pk</div></div></div>
+              ))}
+            </div>
+            <div className="chat" />
+          </div>
+        </WebsiteBotLocked>
+      ) : <div className={`card inbox ${sel ? 'has-sel' : ''}`}>
         {/* Conversation list */}
         <div className="convo-list" role="list" aria-label="Conversations">
           {(convos ?? []).map((c) => {
@@ -189,7 +205,7 @@ export default function Inbox() {
             </>
           )}
         </div>
-      </div>
+      </div>}
       <ConfirmDialog open={confirmBlock} onClose={() => setConfirmBlock(false)} onConfirm={() => setBlocked(true)} title={`Block ${name}?`} confirmLabel="Block customer" danger busy={busy}>
         <p className="m0">Their messages are kept but the bot never answers them. You can unblock any time.</p>
       </ConfirmDialog>

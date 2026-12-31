@@ -136,7 +136,7 @@ export function ChangePlanDialog({ open, onClose, onDone, shop, merchantId, curr
           </button>
         ))}
       </div>
-      {chosen && pick !== current && <p className="hint">The new price applies from their next invoice, and the owner is told.</p>}
+      {chosen && pick !== current && <p className="hint">The new price applies from their next invoice, and the owner is told.{pick === 'pro' ? ' The website bot is part of Pro: turn it on for them in Access.' : ''}</p>}
       {err && <div className="form-error" role="alert" style={{ margin: 0 }}><AlertTriangle aria-hidden /><span>{err}</span></div>}
     </Dialog>
   );

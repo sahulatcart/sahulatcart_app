@@ -9,7 +9,7 @@ import { getSubscription, isUnpaid } from '../lib/billing';
 import { notifyPlatform } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
 import { normalizeWebsite } from '../lib/website';
-import { forgetShops, hostOf, openFor, sitesOf, websiteAccess } from '../web-chat/access';
+import { forgetShops, hostOf, openFor, sitesOf, viewFor, websiteAccess } from '../web-chat/access';
 import { websiteMessages } from '../web-chat/messages';
 
 /** Pages on these belong to many sellers at once and cannot hold our line. */
@@ -30,7 +30,7 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
     const refuse = (status: number, code: string, message: string) => reply.code(status).send({ error: { code, message } });
     if (!isManager(c)) return refuse(403, 'FORBIDDEN', 'Owner or manager only');
     const now = await state(db, c.merchantId);
-    if (!now.open) return refuse(403, 'website_bot_locked', now.plan === 'pro' ? `Contact ${loadConfig().PRODUCT_NAME} for website bot activation` : 'Upgrade to Pro to use the bot on your website');
+    if (now.view !== 'open') return refuse(403, 'website_bot_locked', now.plan === 'pro' ? `Contact ${loadConfig().PRODUCT_NAME} for website bot activation` : 'Buy Pro to use the website bot');
     const b = (req.body ?? {}) as { enabled?: unknown; sites?: unknown };
     if (typeof b.enabled !== 'boolean' || !Array.isArray(b.sites) || b.sites.length > WEBSITES_PER_SHOP) return refuse(400, 'BAD', `enabled and up to ${WEBSITES_PER_SHOP} website addresses are required`);
     const links = b.sites.map(normalizeWebsite);
@@ -138,7 +138,7 @@ async function state(db: SupabaseClient, merchantId: string) {
   return {
     shopId: merchantId,
     name: m.data.business_name as string,
-    open: openFor(access, merchantId),
+    view: viewFor(access, merchantId),
     plan: (sub?.plan ?? m.data.plan) as string,
     unpaid: isUnpaid(sub),
     enabled: settings.websiteChat?.enabled === true,

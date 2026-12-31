@@ -2,6 +2,24 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-31 — Website chat: shops without it see it blurred, with "Buy Pro" (not deployed)
+
+**Asked:** a shop with the website bot sees everything that belongs to it; a Basic shop sees the same places
+blurred, with "Buy Pro to use the website bot" and a small info icon that says what it can do.
+
+**Now.** Settings (blurred switch, info icon, "Buy Pro"), the Website page and the Website inbox show an example
+behind the offer; the menu item has a lock. "Buy Pro" opens Billing with Pro chosen. A shop on Pro that is not
+opened reads "Contact Sahulatcart" instead, and Access marks it "On Pro, not opened yet".
+
+- **"Show it to all merchants" in Access, off at first.** The owner wants to test on live before anybody knows,
+  and without this the merge alone would have shown "Buy Pro" to every shop. Off, only the opened shops see
+  anything, the line in Billing included. On, the others see it blurred; it gives the bot to nobody.
+- **A shop that had the bot before keeps its website chats**: with chats in the list, the list is shown.
+
+**Checked:** 915 backend tests; typecheck, lint, the portal's production build; in a browser as an opened shop, a
+Basic shop before and after the switch, and a Pro shop that is not opened; phone width and dark mode.
+**Before turning it on:** pricing.html still says Pro is "Coming soon".
+
 ## 2026-12-31 — Website chat: a bug hunt (about 40 fixes), our logo on the button, two inboxes (not deployed)
 
 **Asked:** test all the code of the web bot, find the bugs and fix them; the chat comes with our logo and says

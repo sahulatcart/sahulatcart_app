@@ -2,16 +2,17 @@
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Activity, ArrowLeft, ArrowLeftRight, BarChart3, Bell, CreditCard, Globe, Inbox, LayoutDashboard, LogOut, Menu, MessagesSquare, Package, ScrollText, Settings, ShieldCheck, ShoppingBag, Store, X, type LucideIcon } from 'lucide-react';
+import { Activity, ArrowLeft, ArrowLeftRight, BarChart3, Bell, CreditCard, Globe, Inbox, LayoutDashboard, Lock, LogOut, Menu, MessagesSquare, Package, ScrollText, Settings, ShieldCheck, ShoppingBag, Store, X, type LucideIcon } from 'lucide-react';
 import { api, apiJson, hasSession, signOut } from '../lib/api';
 import { disablePush } from '../lib/push';
 import Wordmark from '../components/Wordmark';
 import ThemeToggle from './ThemeToggle';
+import type { WebsiteView } from './WebsiteBotLocked';
 
 const PRODUCT_NAME = process.env.NEXT_PUBLIC_PRODUCT_NAME || 'Sahulatcart';
-/** In the menu only for a shop the founders opened the website bot for. Remembered between pages, so it does not blink on each one. */
+/** The website bot's page: with a lock for a shop that does not have it, and not at all while the founders do not show it. Remembered between pages, so it does not blink on each one. */
 const WEBSITE = '/website';
-let websiteOpen = false;
+let websiteView: WebsiteView = 'hidden';
 // Two groups: daily operations first, shop setup second.
 const NAV: { section: string; items: { href: string; label: string; Icon: LucideIcon }[] }[] = [
   {
@@ -63,7 +64,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
   const [hasShop, setHasShop] = useState(false);
   const [platformUnread, setPlatformUnread] = useState(0);
   const [suspension, setSuspension] = useState<string | null>(null);
-  const [website, setWebsite] = useState(websiteOpen);
+  const [website, setWebsite] = useState(websiteView);
 
   useEffect(() => {
     hasSession().then((ok) => { if (!ok) router.replace('/login'); else setReady(true); });
@@ -114,10 +115,10 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
       })
       .catch(() => { /* network error: not an answer about who this is; leave things as they are */ });
     if (!platform) {
-      apiJson<{ websiteBot?: boolean; merchant?: { status?: string; settings?: { suspension?: { reason?: string } } } }>('/api/v1/admin/me')
+      apiJson<{ websiteBot?: WebsiteView; merchant?: { status?: string; settings?: { suspension?: { reason?: string } } } }>('/api/v1/admin/me')
         .then((r) => {
           setSuspension(r.merchant?.status === 'suspended' ? (r.merchant.settings?.suspension?.reason ?? 'no reason given') : null);
-          setWebsite(websiteOpen = r.websiteBot === true);
+          setWebsite(websiteView = r.websiteBot ?? 'hidden');
         })
         .catch(() => {});
     }
@@ -166,7 +167,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
             <div key={section}>
               <div className="nav-section">{section}</div>
               <div className="nav-group">
-                {items.filter((x) => x.href !== WEBSITE || website).map(({ href, label, Icon }) => {
+                {items.filter((x) => x.href !== WEBSITE || website !== 'hidden').map(({ href, label, Icon }) => {
                   const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
                   return (
                     <Link key={href} href={href} className={`nav-link ${active ? 'active' : ''}`} aria-current={active ? 'page' : undefined}>
@@ -174,6 +175,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
                       {href === '/notifications' && unread > 0 && (
                         <span className="count" aria-label={`${unread} unread`}>{unread > 99 ? '99+' : unread}</span>
                       )}
+                      {href === WEBSITE && website === 'locked' && <Lock className="nav-lock" aria-label="Needs Pro" />}
                     </Link>
                   );
                 })}

@@ -9,7 +9,7 @@ import { NEW_MERCHANT_SETTINGS, signupGate } from '../lib/signup';
 import { computeReadiness } from '../lib/readiness';
 import { startOfTodayKarachi } from '../lib/hours';
 import { cancelOrder, markCodCollected, rejectPayment, verifyPayment, type ActionResult, type Actor } from '../orchestrator/payment-service';
-import { canRead, openFor, websiteAccess } from '../web-chat/access';
+import { canRead, viewFor, websiteAccess } from '../web-chat/access';
 import { signedScreenshotUrl } from '../whatsapp/media';
 import { sendText } from '../whatsapp/client';
 import { isWebVisitor } from '../web-chat/channel';
@@ -66,10 +66,10 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/v1/admin/me', async (req, reply) => {
     const { merchantId: mid, role, isPlatformAdmin } = req.merchantCtx!;
-    // `websiteBot` shows or hides the Website page in the menu; when it cannot be read the page is hidden, never the menu broken.
+    // `websiteBot` ('open' | 'locked' | 'hidden') decides what the menu and the inbox show of it; unread counts as hidden, never the menu broken.
     const [m, websiteBot] = await Promise.all([
       db.from('merchants').select('id, business_name, status, settings, negotiation_defaults').eq('id', mid).maybeSingle(),
-      websiteAccess(db).then((a) => openFor(a, mid)).catch(() => false),
+      websiteAccess(db).then((a) => viewFor(a, mid)).catch(() => 'hidden' as const),
     ]);
     return reply.send({ merchant: m.data, role, isPlatformAdmin, websiteBot });
   });

@@ -7,7 +7,7 @@ import { forbid, isManager, requireMerchant } from '../lib/auth';
 import { botMode, conversationsThisMonth, getSubscription, isPlan, planPricePaisa, trialMessagesSent } from '../lib/billing';
 import { getUsage } from '../lib/usage';
 import { notifyPlatform } from '../lib/notify';
-import { openFor, websiteAccess } from '../web-chat/access';
+import { viewFor, websiteAccess } from '../web-chat/access';
 import { websiteMessages } from '../web-chat/messages';
 
 const MAX_REFERENCE = 80;
@@ -24,7 +24,7 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       conversationsThisMonth(db, mid),
       getUsage(db, mid),
       // Only for a shop that has the website bot, and never a reason for this page to fail.
-      websiteAccess(db).then((a) => (openFor(a, mid) ? websiteMessages(db, mid) : null)).catch(() => null),
+      websiteAccess(db).then(async (a) => { const view = viewFor(a, mid); return { view, messages: view === 'open' ? await websiteMessages(db, mid) : null }; }).catch(() => ({ view: 'hidden' as const, messages: null })),
       db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, status, reference, claimed_at, paid_at, website_messages, created_at').eq('merchant_id', mid).order('period_start', { ascending: false }).limit(24),
     ]);
     const plan = sub?.plan ?? (m.data?.plan as 'pilot' | 'basic' | 'pro' | undefined) ?? 'pilot';
@@ -37,7 +37,8 @@ export async function billingRoutes(app: FastifyInstance): Promise<void> {
       trial,
       usage: { month: usage.month, conversations: convs, outbound: usage.outbound, freeQuota: usage.freeQuota },
       ...botMode(m.data ?? {}, sub, convs),
-      website: website && { ...website, pack: { messages: WEBSITE_PACK_MESSAGES, pricePaisa: loadConfig().WEBSITE_PACK_PRICE_PAISA } },
+      websiteBot: website.view,
+      website: website.messages && { ...website.messages, pack: { messages: WEBSITE_PACK_MESSAGES, pricePaisa: loadConfig().WEBSITE_PACK_PRICE_PAISA } },
       invoices: invoices.data ?? [],
       plans: (['pilot', 'basic', 'pro'] as const).map((p) => ({ id: p, label: PLANS[p].label, conversations: PLANS[p].conversations, pricePaisa: planPricePaisa(p) })),
       bankDetails: loadConfig().PLATFORM_BANK_DETAILS,

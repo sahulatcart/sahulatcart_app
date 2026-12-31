@@ -5,6 +5,7 @@ import { Copy, ExternalLink, Globe, Lock, OctagonPause, Plus, Send, Trash2 } fro
 import { api, apiError, apiJson, rs } from '../lib/api';
 import { ago } from '../lib/format';
 import { humanize, Pill } from './AppShell';
+import { lockedTitle, WebsiteBotInfo, type WebsiteView } from './WebsiteBotLocked';
 import { useSiteUrl } from './AuthLayout';
 import { ConfirmDialog } from './Dialog';
 import { useToast } from './Toast';
@@ -12,7 +13,7 @@ import { useToast } from './Toast';
 /**
  * The bot on the merchant's own website (backend/src/web-chat). Two switches: the founders open it for
  * a shop (WebsiteBotShops in Access, WebsiteBotShop on the shop's page), and only then does the
- * merchant's own switch (WebsiteBotRow) work. Until then the merchant sees it blurred: "Upgrade to Pro", or
+ * merchant's own switch (WebsiteBotRow) work. Until then the merchant sees it blurred (WebsiteBotLocked): "Buy Pro", or
  * on Pro already, whom to contact. The plan alone never opens it; the founders' switch decides.
  */
 
@@ -113,7 +114,7 @@ function PasteGuide({ line, site }: { line: string; site: string }) {
 interface Site { host: string; seenAt: string | null }
 interface Messages { used: number; limit: number; extra: number }
 const count = (x: number) => x.toLocaleString('en-PK');
-interface Mine { messages: Messages; advanceAbove: number | null; shopId: string; name: string; open: boolean; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null })[]; maxSites: number }
+interface Mine { messages: Messages; advanceAbove: number | null; shopId: string; name: string; view: WebsiteView; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null })[]; maxSites: number }
 
 /** "Working" once a page there has loaded the chat box. A week of silence may mean the line is gone, so the date is shown instead. */
 function Seen({ at }: { at: string | null }) {
@@ -215,15 +216,16 @@ export function WebsiteBotRow({ botOn, codOn, hasBank }: { botOn: boolean; codOn
   if (!b && failed) return <div className="w-full"><div className="strong">Website bot</div><div className="hint">Could not be loaded. Reload the page to try again.</div></div>;
   if (!b) return <div className="skeleton w-full" style={{ height: 44 }} />;
 
-  if (!b.open) {
+  if (b.view === 'hidden') return null;
+  if (b.view === 'locked') {
     return (
       <div className="setting-row wrap-sm w-full">
-        <div><div className="t">Website bot</div><div className="d">The same bot, answering visitors on your own website.</div></div>
+        <div><div className="t">Website bot <WebsiteBotInfo offer={b} /></div><div className="d">The same bot, answering visitors on your own website.</div></div>
         <div className="locked-note">
           <span><Lock size={14} aria-hidden /> {b.plan === 'pro'
             ? <><a className="link" href={`${siteUrl}/support.html`} target="_blank" rel="noreferrer">Contact {PRODUCT_NAME}</a> for website bot activation</>
-            : <><Link className="link" href="/billing">Upgrade to Pro</Link> to use the bot on your website</>}</span>
-          <Switch label={`Website bot, locked. ${b.plan === 'pro' ? `Contact ${PRODUCT_NAME} for activation` : 'Upgrade to Pro to use it'}`} checked={false} locked />
+            : <><Link className="link" href="/billing?plan=pro">Buy Pro</Link> to use the website bot</>}</span>
+          <Switch label={`Website bot, locked. ${lockedTitle(b.plan)}`} checked={false} locked />
         </div>
       </div>
     );
@@ -297,7 +299,7 @@ export function useSoldOn() {
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     const b = await apiJson<Mine>('/api/v1/admin/website-bot');
-    if (!b.open || !b.sites.length) return;
+    if (b.view !== 'open' || !b.sites.length) return;
     setSoldOn((await apiJson<{ soldOn: Record<string, string[]> }>('/api/v1/admin/website-bot/products')).soldOn);
     setHosts(b.sites.map((s) => s.host));
   }, []);
@@ -378,7 +380,7 @@ function AccessFacts({ s }: { s: ShopAccess }) {
   return (
     <>
       <span className="row gap-1">
-        <Pill kind={s.open && s.plan !== 'pro' ? 'warning' : 'neutral'}>{s.open && s.plan !== 'pro' ? `Open, but on ${humanize(s.plan)}` : humanize(s.plan)}</Pill>
+        {s.open === (s.plan === 'pro') ? <Pill kind="neutral">{humanize(s.plan)}</Pill> : <Pill kind="warning">{s.open ? `Open, but on ${humanize(s.plan)}` : 'On Pro, not opened yet'}</Pill>}
         {s.unpaid && <Pill kind="danger">Unpaid: its bot is off</Pill>}
       </span>
       {s.sites.length > 0 && <span className="d block">{s.sites.map((x) => `${x.host} (${x.seenAt ? `seen ${ago(x.seenAt)}` : 'not seen yet'})`).join(', ')}</span>}
@@ -411,7 +413,7 @@ export function WebsiteBotShop({ shopId, name, bot, own, onSaved }: { shopId: st
           <div className="t"><Globe size={16} aria-hidden /> Website bot</div>
           <div className="d">{bot.open
             ? `Open. The owner sees the on/off button, and has it ${own?.enabled ? 'on' : 'off'}. ${count(bot.messages.used)} of ${count(bot.messages.limit)} messages this month, ${count(bot.messages.extra)} extra left.`
-            : `Closed. The owner sees a blurred button and “${bot.plan === 'pro' ? `Contact ${PRODUCT_NAME} for website bot activation` : 'Upgrade to Pro to use the bot on your website'}”.`}</div>
+            : `Closed. The owner sees a blurred button and “${bot.plan === 'pro' ? `Contact ${PRODUCT_NAME} for website bot activation` : 'Buy Pro to use the website bot'}”, once Access shows it to all merchants.`}</div>
           <div className="mt-1"><AccessFacts s={bot} /></div>
           {!bot.on && <div className="d strong">It is stopped for every shop right now: <Link href="/platform/access" className="link">Access</Link>.</div>}
           {bot.on && bot.open && own?.enabled && <div className="d"><TestLink shopId={shopId} /></div>}
@@ -422,7 +424,7 @@ export function WebsiteBotShop({ shopId, name, bot, own, onSaved }: { shopId: st
   );
 }
 
-interface Shops { on: boolean; shops: (ShopAccess & { id: string; name: string })[] }
+interface Shops { on: boolean; announced: boolean; shops: (ShopAccess & { id: string; name: string })[] }
 
 /** Access in the console: which shops have the website bot, and one stop for all of them. */
 export function WebsiteBotShops() {
@@ -444,11 +446,20 @@ export function WebsiteBotShops() {
     toast(on ? 'The website bot works again for the shops you opened' : 'The website bot is stopped for every shop', 'success');
   }
 
+  async function announce(announced: boolean) {
+    setSaving(true);
+    setB((x) => x && { ...x, announced });
+    const r = await api('/api/v1/platform/website-bot', { method: 'PUT', body: JSON.stringify({ announced }) }).catch(() => null);
+    setSaving(false);
+    if (!r?.ok) { setB((x) => x && { ...x, announced: !announced }); return toast(r ? await apiError(r) : 'No connection. Try again.', 'error'); }
+    toast(announced ? 'Every merchant sees the website bot now, blurred, with “Buy Pro”' : 'Only the shops you opened see the website bot', 'success');
+  }
+
   return (
     <div className="card mt-3">
       <div className="card-head"><div>
         <h2><Globe size={18} aria-hidden /> Website bot</h2>
-        <div className="desc">Turn on the shops that may use it. They get a working on/off button in their Settings, for up to 3 websites. Every other shop sees it blurred, even on Pro.</div>
+        <div className="desc">Turn on the shops that may use it. They get everything that belongs to it, for up to 3 websites. No other shop can use it, not even on Pro.</div>
       </div></div>
       {!b ? <div className="skeleton" style={{ height: 80, margin: 16 }} /> : (
         <>
@@ -460,6 +471,10 @@ export function WebsiteBotShops() {
               </div>
             </div>
           )}
+          <div className="setting-row pad">
+            <div><div className="t">Show it to all merchants</div><div className="d">{b.announced ? 'The other shops see it blurred, with “Buy Pro to use the website bot”.' : 'Off while you test: only the shops you opened below know that it exists.'}</div></div>
+            <Switch label="Show the website bot to all merchants" checked={b.announced} busy={saving} onChange={(v) => void announce(v)} />
+          </div>
           <ul className="switch-list">
             {b.shops.map((s) => (
               <li key={s.id} className="setting-row">
@@ -472,7 +487,7 @@ export function WebsiteBotShops() {
         </>
       )}
       <ConfirmDialog open={asking} onClose={() => setAsking(false)} onConfirm={() => void setAll(false)} busy={saving} danger title="Stop the website bot for every shop?" confirmLabel={saving ? 'Stopping…' : 'Stop it'}>
-        <p className="m0">It stops answering at once, and every owner sees the blurred button. WhatsApp is not affected. Your choice of shops is kept, so you can start it again here.</p>
+        <p className="m0">It stops answering at once, and disappears from the portal of every shop{b?.announced ? ', where it is shown blurred' : ''}. WhatsApp is not affected. Your choice of shops is kept, so you can start it again here.</p>
       </ConfirmDialog>
     </div>
   );

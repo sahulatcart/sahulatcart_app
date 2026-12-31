@@ -6,7 +6,8 @@ import AppShell, { EmptyState, PageHead, PaymentPill, StatusPill } from '../../c
 import { RankedBars } from '../../components/Charts';
 import { ChatsEnded, PeriodChips, plural, SalesByDay, Stat, TopProducts, type Report } from '../../components/ReportParts';
 import { useToast } from '../../components/Toast';
-import { api, dt, rs } from '../../lib/api';
+import { WebsiteBotLocked, type WebsiteView } from '../../components/WebsiteBotLocked';
+import { api, apiJson, dt, rs } from '../../lib/api';
 import { phone } from '../../lib/format';
 
 /** GET /api/v1/admin/website-bot/report: the Analytics report for the chats on the shop's own websites. */
@@ -19,12 +20,23 @@ interface WebsiteReport extends Report {
 const n = (x: number) => x.toLocaleString('en-PK');
 const siteName = (host: string | null) => host ?? 'Test page';
 
-/** What the bot did on the shop's websites, and what it sold there. In the menu only for a shop the founders opened. */
+/** Made-up numbers, for the blurred page of a shop that does not have the website bot. */
+const EXAMPLE: WebsiteReport = {
+  days: 30, bucketDays: 1, totalOrders: 31, collectedRevenue: 0, returnCancelRate: 0, salesRevenue: 14405000, avgOrderValue: 0, codVsBank: { cod: 0, bank: 0 }, negotiationWinRate: 0, avgDiscountPct: 0, negotiationsAgreed: 0,
+  chats: { decided: 63, closed: 31, quiet: 27, lost: 5, open: 0, lostWhy: { handedOver: 5, cancelled: 0 } },
+  series: Array.from({ length: 30 }, (_, i) => ({ date: `2026-01-${String(i + 1).padStart(2, '0')}`, closed: 0, quiet: 0, lost: 0, orders: 0, sales: ((i * 7) % 11) * 100000 })),
+  topProducts: [{ name: 'Lawn Suit', units: 9, revenue: 4050000 }, { name: 'Polo Shirt', units: 8, revenue: 2000000 }],
+  visitors: { all: 74, byBot: 69 }, messages: { used: 820, limit: 3000, extra: 0 },
+  sites: [{ host: 'your-shop.pk', chats: 74, orders: 31, sales: 14405000 }],
+  orders: ['Ahmed', 'Sana', 'Bilal', 'Hina'].map((name, i) => ({ id: String(i), number: `SC-${104 - i}`, placedAt: '2026-01-30T10:00:00Z', status: 'confirmed', paymentStatus: 'cod_pending', total: 275000 + i * 100000, name, phone: '923000000000', items: 'Polo Shirt x1', host: null })),
+};
+
+/** What the bot did on the shop's websites, and what it sold there. */
 export default function Website() {
   const toast = useToast();
   const [days, setDays] = useState<number>(30);
   const [a, setA] = useState<WebsiteReport | null>(null);
-  const [locked, setLocked] = useState(false);
+  const [view, setView] = useState<WebsiteView>('open');
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let live = true;
@@ -34,7 +46,7 @@ export default function Website() {
         if (!live) return;
         if (r.ok) return setA((await r.json()) as WebsiteReport);
         const { error } = (await r.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
-        if (error?.code === 'website_bot_locked') setLocked(true);
+        if (error?.code === 'website_bot_locked') setView((await apiJson<{ view: WebsiteView }>('/api/v1/admin/website-bot')).view);
         else toast(error?.message ?? 'Could not load this page', 'error');
       })
       .catch(() => { if (live) toast('No connection. Try again.', 'error'); })
@@ -43,16 +55,23 @@ export default function Website() {
   }, [days, toast]);
 
   const head = <PageHead title="Website" sub="What the bot did on your own websites, and what it sold there" action={<Link href="/settings" className="btn ghost sm"><Settings aria-hidden /> Website bot settings</Link>} />;
-  if (locked) return <AppShell>{head}<div className="card"><EmptyState icon={Globe} title="The website bot is not open for your shop" hint="Settings shows how to get it." /></div></AppShell>;
+  if (view === 'locked') return <AppShell><PageHead title="Website" sub="What the bot does on your own websites, and what it sells there" /><WebsiteBotLocked><Numbers a={EXAMPLE} /></WebsiteBotLocked></AppShell>;
+  if (view === 'hidden') return <AppShell><PageHead title="Website" /><div className="card"><EmptyState icon={Globe} title="Nothing here yet" hint="This page is not available for your shop." /></div></AppShell>;
   if (!a) return <AppShell>{head}<div className="stats">{[0, 1, 2, 3].map((i) => <div key={i} className="skeleton" style={{ height: 112 }} />)}</div></AppShell>;
-
-  const many = a.sites.length > 1;
-  const cancelled = Math.round((a.returnCancelRate / 100) * a.totalOrders);
   return (
     <AppShell>
       {head}
       <PeriodChips days={days} onPick={setDays} />
-      <div className={busy ? 'is-loading' : undefined}>
+      <div className={busy ? 'is-loading' : undefined}><Numbers a={a} /></div>
+    </AppShell>
+  );
+}
+
+function Numbers({ a }: { a: WebsiteReport }) {
+  const many = a.sites.length > 1;
+  const cancelled = Math.round((a.returnCancelRate / 100) * a.totalOrders);
+  return (
+      <>
         <div className="stats">
           <Stat Icon={MessagesSquare} k="Chats" v={n(a.visitors.all)} sub={a.visitors.all ? `${n(a.visitors.byBot)} handled by the bot alone` : 'Nobody has written yet'} />
           <Stat Icon={ShoppingBag} k="Orders placed" v={n(a.totalOrders)} sub={cancelled ? `${cancelled} cancelled or returned` : 'None cancelled or returned'} />
@@ -97,7 +116,6 @@ export default function Website() {
             </div>
           )}
         </div>
-      </div>
-    </AppShell>
+      </>
   );
 }
