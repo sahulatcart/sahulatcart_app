@@ -1,11 +1,11 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ShoppingBag } from 'lucide-react';
+import { Globe, ShoppingBag } from 'lucide-react';
 import AppShell, { EmptyState, PageHead, PaymentPill, StatusPill, humanize } from '../../components/AppShell';
 import { apiJson, dt, rs } from '../../lib/api';
 
-interface O { id: string; order_number: string; status: string; payment_method: string; payment_status: string; total: number; delivery_name: string; delivery_area: string; created_at: string }
+interface O { id: string; order_number: string; status: string; payment_method: string; payment_status: string; total: number; delivery_name: string; delivery_area: string; created_at: string; conversations?: { channel: string; site: string | null } | null }
 
 export default function Orders() {
   const [orders, setOrders] = useState<O[] | null>(null);
@@ -53,7 +53,7 @@ export default function Orders() {
               <tbody>
                 {(orders ?? []).map((o) => (
                   <tr key={o.id}>
-                    <td><Link href={`/orders/${o.id}`} className="link mono">{o.order_number || '(draft)'}</Link></td>
+                    <td><Link href={`/orders/${o.id}`} className="link mono">{o.order_number || '(draft)'}</Link>{o.conversations?.channel === 'website' && <div className="hint nowrap"><Globe size={12} aria-hidden /> {o.conversations.site ?? 'Website'}</div>}</td>
                     <td className="muted nowrap">{dt(o.created_at)}</td>
                     <td><div className="strong">{o.delivery_name || '—'}</div>{o.delivery_area && <div className="hint">{o.delivery_area}</div>}</td>
                     <td><StatusPill status={o.status} /></td>

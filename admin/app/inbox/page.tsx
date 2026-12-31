@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Ban, Bot, Hand, MessagesSquare, Send, Undo2, UserRound } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Ban, Bot, Globe, Hand, MessagesSquare, Send, Undo2, UserRound } from 'lucide-react';
 import AppShell, { EmptyState, PageHead, humanize } from '../../components/AppShell';
 import { api, apiError, apiJson, dt } from '../../lib/api';
 import { useToast } from '../../components/Toast';
@@ -8,9 +8,9 @@ import { ConfirmDialog } from '../../components/Dialog';
 import { ago, phone } from '../../lib/format';
 
 interface Customer { id: string; name: string | null; wa_id: string; wa_opt_in_status: 'unknown' | 'in' | 'out'; wa_opt_in_at: string | null; is_blocked: boolean }
-interface Convo { id: string; status: string; current_state: string; last_message_at: string; unread_count: number; customers: Pick<Customer, 'name' | 'wa_id' | 'wa_opt_in_status' | 'is_blocked'> | null }
+interface Convo { id: string; status: string; current_state: string; last_message_at: string; unread_count: number; channel?: string; site?: string | null; customers: Pick<Customer, 'name' | 'wa_id' | 'wa_opt_in_status' | 'is_blocked'> | null }
 interface Msg { direction: string; sender: string; body: string; status: string; created_at: string }
-interface Detail { conversation: { id: string; status: string; window_expires_at: string | null; customers: Customer | null }; messages: Msg[] }
+interface Detail { conversation: { id: string; status: string; window_expires_at: string | null; channel?: string; site?: string | null; customers: Customer | null }; messages: Msg[] }
 
 const initials = (s: string) => (s || '?').trim().slice(0, 1).toUpperCase();
 
@@ -57,19 +57,20 @@ export default function Inbox() {
   const open = (id: string) => { setDetail(null); setSel(id); };
   const shown = detail && detail.conversation.id === sel ? detail : null;
   const takenOver = shown?.conversation.status === 'human_takeover';
-  // WhatsApp refuses free-form replies 24h after the buyer's last message.
+  const onWebsite = shown?.conversation.channel === 'website';
+  // WhatsApp refuses free-form replies 24h after the buyer's last message. A website chat has no such limit.
   const expires = shown?.conversation.window_expires_at;
-  const windowClosed = !!expires && new Date(expires).getTime() <= Date.now();
+  const windowClosed = !onWebsite && !!expires && new Date(expires).getTime() <= Date.now();
   const canType = takenOver && !windowClosed;
   const [quotaUsed, setQuotaUsed] = useState(false);
   useEffect(() => { apiJson<{ outbound: number; freeQuota: number }>('/api/v1/admin/usage').then((u) => setQuotaUsed(u.outbound >= u.freeQuota)).catch(() => {}); }, []);
   const name = shown?.conversation.customers?.name || phone(shown?.conversation.customers?.wa_id);
   const cust = shown?.conversation.customers ?? null;
-  const optState = !cust ? '' : cust.is_blocked ? 'Blocked' : cust.wa_opt_in_status === 'out' ? `Opted out ${cust.wa_opt_in_at ? dt(cust.wa_opt_in_at) : ''}` : cust.wa_opt_in_status === 'in' ? `Opted in ${cust.wa_opt_in_at ? dt(cust.wa_opt_in_at) : ''}` : 'Opt-in unknown';
+  const optState = !cust ? '' : onWebsite ? `On ${shown?.conversation.site ?? 'your website'}` : cust.is_blocked ? 'Blocked' : cust.wa_opt_in_status === 'out' ? `Opted out ${cust.wa_opt_in_at ? dt(cust.wa_opt_in_at) : ''}` : cust.wa_opt_in_status === 'in' ? `Opted in ${cust.wa_opt_in_at ? dt(cust.wa_opt_in_at) : ''}` : 'Opt-in unknown';
 
   return (
     <AppShell>
-      <PageHead title="Inbox" sub="Every WhatsApp chat. Take over any of them — the bot pauses while you reply." />
+      <PageHead title="Inbox" sub="Every chat with your customers. Take over any of them — the bot pauses while you reply." />
       <div className={`card inbox ${sel ? 'has-sel' : ''}`}>
         {/* Conversation list */}
         <div className="convo-list" role="list" aria-label="Conversations">
@@ -90,6 +91,7 @@ export default function Inbox() {
                     <span aria-hidden>·</span><span>{humanize(c.current_state)}</span>
                     <span aria-hidden>·</span><span>{ago(c.last_message_at)}</span>
                   </div>
+                  {c.channel === 'website' && <div className="meta"><Globe aria-hidden /> <span>{c.site ?? 'Website'}</span></div>}
                 </div>
               </button>
             );
@@ -152,8 +154,8 @@ export default function Inbox() {
               <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
                 <label htmlFor="reply" className="sr-only">Reply</label>
                 <input id="reply" className="fill" placeholder={canType ? 'Type a reply…' : windowClosed ? 'Replies are blocked for now' : 'Take over to reply yourself'} value={text} onChange={(e) => setText(e.target.value)} disabled={!canType} />
-                {quotaUsed && canType && <span className="pill warning" title="The free 1,000 messages for this month are used; Meta charges for this one">paid</span>}
-                <button className="btn icon-btn" disabled={!canType || !text.trim() || busy} aria-label={quotaUsed ? 'Send (paid message)' : 'Send'}><Send /></button>
+                {quotaUsed && canType && !onWebsite && <span className="pill warning" title="The free 1,000 messages for this month are used; Meta charges for this one">paid</span>}
+                <button className="btn icon-btn" disabled={!canType || !text.trim() || busy} aria-label={quotaUsed && !onWebsite ? 'Send (paid message)' : 'Send'}><Send /></button>
               </form>
             </>
           )}

@@ -13,6 +13,7 @@ interface Detail {
   items: { name_snapshot: string; quantity: number; unit_price: number; discount: number; line_total: number }[];
   windowExpiresAt: string | null;
   website?: boolean;
+  site?: string | null;
   pendingBuyerNotice: 'payment_update' | 'order_sent' | null;
   noticePricePaisa: number;
   history: { from_status: string | null; to_status: string; changed_by: string; note: string | null; created_at: string }[];
@@ -172,7 +173,7 @@ export default function OrderDetail() {
               <button className="btn block" disabled={o.payment_status === 'cod_collected' || busy} onClick={() => act('payment/cod-collected', undefined, 'Marked collected')}><Check aria-hidden /> Mark cash collected</button>
             )}
             {o.payment_method === 'unset' && <div className="hint">The buyer hasn&apos;t chosen a payment method yet.</div>}
-            {o.payment_method === 'bank_transfer' && claimed && (d.website ? <div className="hint mt-1">From your website. The customer is told in the chat there.</div> : <WindowNote until={d.windowExpiresAt} pricePaisa={d.noticePricePaisa} />)}
+            {o.payment_method === 'bank_transfer' && claimed && (d.website ? <div className="hint mt-1">From {d.site ?? 'your website'}. The customer is told in the chat there.</div> : <WindowNote until={d.windowExpiresAt} pricePaisa={d.noticePricePaisa} />)}
             {d.pendingBuyerNotice && (
               <>
                 <div className="divider" />

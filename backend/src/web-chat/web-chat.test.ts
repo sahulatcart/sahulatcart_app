@@ -145,6 +145,16 @@ describe('an order from the website', () => {
     expect(db.rows('conversations')[0]).toMatchObject({ channel: 'website', merchant_id: ALI });
   });
 
+  it('gives the visitor in the inbox the name they gave for the delivery, once', async () => {
+    await say('salam', { kind: 'greeting', reply: 'Walaikum salam!' });
+    expect(db.rows('customers')[0]!.name).toBe('Website visitor');
+    await readBack();
+    expect(db.rows('customers')[0]!.name).toBe('Ahmed');
+    db.rows('customers')[0]!.name = 'Ahmed bhai (regular)'; // the owner's own word for them stays
+    await say('naam Ali likh dein', { kind: 'shopping', delivery: { name: 'Ali' } });
+    expect(db.rows('customers')[0]!.name).toBe('Ahmed bhai (regular)');
+  });
+
   it('uses no WhatsApp message, but its own messages and AI calls are counted', async () => {
     await readBack();
     expect(db.rows('message_usage')).toHaveLength(1);

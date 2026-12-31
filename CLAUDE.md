@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **57 files, 856 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **57 files, 860 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -413,6 +413,11 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   `WEBSITE_MESSAGES_PER_MONTH` in `shared/src/plans.ts`, the other limits in `LIMITS` in `routes.ts`. AI calls
   are counted under the number `web:<merchant id>`; it never adds to `outbound_count`, so the WhatsApp
   meter and the trial are not touched.
+- **The Website page** (`admin/app/website`, `GET /admin/website-bot/report`) is the Analytics report over website
+  chats only: `loadWebsiteReport()` feeds the same `buildReport()`, and both pages draw it with
+  [components/ReportParts.tsx](admin/components/ReportParts.tsx). It is in the menu only for a shop the founders
+  opened (`websiteBot` on `GET /admin/me`). Inbox and Orders name the website of a chat or an order
+  (`conversations.channel` / `site`); the inbox's 24-hour block is WhatsApp's and skips website chats.
 - These routes set CORS headers themselves. They are the one exception to "no CORS".
 
 ### Templates and the 24-hour cost rule (M4, since 2026-10-13)
@@ -812,7 +817,7 @@ Rules that are easy to break:
   with no order in the period, are left out. **Use `window_expires_at` for the buyer's silence, not
   `last_message_at`**, which also moves when the merchant replies. `loadReport()` pages every read:
   Supabase returns at most 1,000 rows a request without saying so. The charts are
-  [components/Charts.tsx](admin/components/Charts.tsx) (`Donut`, `ColumnChart`, `RankedBars`,
+  [components/Charts.tsx](admin/components/Charts.tsx) (cards shared with the Website page: `ReportParts.tsx`) (`Donut`, `ColumnChart`, `RankedBars`,
   `Legend`), plain HTML/CSS and one SVG, no chart library. Their colours are the `--chart-*` tokens;
   the three outcome colours were checked together for colour-blind readers in each theme, so never
   change one alone, and every part keeps its name and number in text beside it.

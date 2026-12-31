@@ -33,6 +33,8 @@ export const LIMITS = { messagesPerMinute: 10, answersPerDay: 40, newChatsPerHou
 
 const SLOW_DOWN = 'Thoda ruk kar likhein, shukriya.';
 const NOT_NOW = 'Maazrat, is waqt chat par jawab nahi de sakte. Baraye meharbani shop se phone ya WhatsApp par rabta karein.';
+/** A visitor until they give a name for an order. */
+const NO_NAME = 'Website visitor';
 const NOTHING_OWED = 'Abhi koi order payment ke intezar mein nahi hai.';
 const OWNER_WILL_REPLY = 'Shukriya! Baqi baat malik khud karenge, thodi dair mein yahin reply aayega.';
 
@@ -86,7 +88,7 @@ async function newChat(db: SupabaseClient, merchantId: string, customerId: strin
 /** A visitor's first message. Null when no new chat may start; chats already open are never cut off. */
 async function startChat(db: SupabaseClient, shop: Shop, site: Site | null, waId: string, ip: string): Promise<Chat | null> {
   if (tooMany(`new:${shop.merchantId}:${ip}`, LIMITS.newChatsPerHour, HOUR)) return null;
-  const customer = await db.from('customers').insert({ merchant_id: shop.merchantId, wa_id: waId, name: 'Website visitor' }).select('id').single();
+  const customer = await db.from('customers').insert({ merchant_id: shop.merchantId, wa_id: waId, name: NO_NAME }).select('id').single();
   if (customer.error) throw new Error(`website visitor not created: ${customer.error.message}`);
   return newChat(db, shop.merchantId, customer.data.id as string, site);
 }
@@ -200,6 +202,11 @@ async function proof(db: SupabaseClient, shop: Shop, site: Site | null, waId: st
   return answerFor(db, chat, msg.after);
 }
 
+const nameIn = (chat: Chat): string | null => {
+  const name = (chat.context?.delivery as { name?: unknown } | undefined)?.name;
+  return typeof name === 'string' && name.trim() ? name.trim().slice(0, 80) : null;
+};
+
 async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: string, ip: string, msg: z.infer<typeof Incoming>): Promise<Answer> {
   const { merchantId } = shop;
   const chat = (await chatOf(db, merchantId, waId, site)) ?? (await startChat(db, shop, site, waId, ip));
@@ -237,7 +244,11 @@ async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: str
       await runOrchestrator(db, { merchantId, conversationId: chat.id, phoneNumberId: `web:${merchantId}`, customerId: chat.customer_id, customerWaId: waId, site }, message);
     }
   }
-  return answerFor(db, (await chatOf(db, merchantId, waId, site)) ?? chat, msg.after);
+  const now = (await chatOf(db, merchantId, waId, site)) ?? chat;
+  // The name they just gave for the delivery, so that the inbox is not a list of "Website visitor". Once: later names are the order's.
+  const name = nameIn(now);
+  if (name && !nameIn(chat)) await db.from('customers').update({ name }).eq('id', chat.customer_id).eq('name', NO_NAME);
+  return answerFor(db, now, msg.after);
 }
 
 /** One visitor may not use up the shop's AI budget: past the day's answers, the owner has the chat. */

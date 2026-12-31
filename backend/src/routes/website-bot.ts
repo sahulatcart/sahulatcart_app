@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { WEBSITE_PACK_MESSAGES, WEBSITES_PER_SHOP } from '@app/shared';
 import { loadConfig } from '../config';
 import { forbid, isManager, requireMerchant } from '../lib/auth';
+import { isReportDays, loadWebsiteReport } from '../lib/analytics';
 import { getSubscription, isUnpaid } from '../lib/billing';
 import { notifyPlatform } from '../lib/notify';
 import { getServiceClient } from '../lib/supabase';
@@ -55,6 +56,17 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
     forgetShops();
     if (added.length) await notifyPlatform(db, { kind: 'website_added', merchantId: c.merchantId, title: `website bot added to ${added.join(', ')}`, body: `Check that ${added.join(', ')} is this shop's own website. To stop the bot there, turn the shop off in Access.`, data: { sites: added } });
     return reply.send(await state(db, c.merchantId));
+  });
+
+  /** The Website page: `?days=7|30|91`, as for Analytics. Everyone in the shop may read it. */
+  app.get('/api/v1/admin/website-bot/report', async (req, reply) => {
+    const mid = req.merchantCtx!.merchantId;
+    const raw = (req.query as { days?: string } | undefined)?.days;
+    const days = raw === undefined ? 30 : Number(raw);
+    if (!isReportDays(days)) return reply.code(400).send({ error: { code: 'BAD', message: 'days must be 7, 30 or 91' } });
+    if (!openFor(await websiteAccess(db), mid)) return reply.code(403).send({ error: { code: 'website_bot_locked', message: 'The website bot is not open for your shop' } });
+    const [hosts, messages] = await Promise.all([sitesOf(db, mid), websiteMessages(db, mid)]);
+    return { ...(await loadWebsiteReport(db, mid, days, hosts.map((s) => s.host))), messages };
   });
 
   /** Buy extra messages: an invoice, paid by bank transfer and confirmed by a founder like the plan's. Nothing is added before that. */

@@ -9,6 +9,7 @@ import { NEW_MERCHANT_SETTINGS, signupGate } from '../lib/signup';
 import { computeReadiness } from '../lib/readiness';
 import { startOfTodayKarachi } from '../lib/hours';
 import { cancelOrder, markCodCollected, rejectPayment, verifyPayment, type ActionResult, type Actor } from '../orchestrator/payment-service';
+import { openFor, websiteAccess } from '../web-chat/access';
 import { signedScreenshotUrl } from '../whatsapp/media';
 import { sendText } from '../whatsapp/client';
 import { isWebVisitor } from '../web-chat/channel';
@@ -65,8 +66,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/v1/admin/me', async (req, reply) => {
     const { merchantId: mid, role, isPlatformAdmin } = req.merchantCtx!;
-    const m = await db.from('merchants').select('id, business_name, status, settings, negotiation_defaults').eq('id', mid).maybeSingle();
-    return reply.send({ merchant: m.data, role, isPlatformAdmin });
+    // `websiteBot` shows or hides the Website page in the menu; when it cannot be read the page is hidden, never the menu broken.
+    const [m, websiteBot] = await Promise.all([
+      db.from('merchants').select('id, business_name, status, settings, negotiation_defaults').eq('id', mid).maybeSingle(),
+      websiteAccess(db).then((a) => openFor(a, mid)).catch(() => false),
+    ]);
+    return reply.send({ merchant: m.data, role, isPlatformAdmin, websiteBot });
   });
 
   // ── Platform-admin: create a merchant + owner user (invite-only) ──
@@ -119,7 +124,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/v1/admin/orders', async (req, reply) => {
     const mid = req.merchantCtx!.merchantId;
     const { status, payment } = req.query as { status?: string; payment?: string };
-    let q = db.from('orders').select('id, order_number, status, payment_method, payment_status, total, delivery_name, delivery_area, created_at').eq('merchant_id', mid).not('order_number', 'is', null).order('created_at', { ascending: false }).limit(100); // drafts were never placed
+    let q = db.from('orders').select('id, order_number, status, payment_method, payment_status, total, delivery_name, delivery_area, created_at, conversations(channel, site)').eq('merchant_id', mid).not('order_number', 'is', null).order('created_at', { ascending: false }).limit(100); // drafts were never placed
     if (status) q = q.eq('status', status);
     if (payment) q = q.eq('payment_status', payment);
     const { data, error } = await q;
@@ -138,7 +143,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     // P4: the stage history drives the stepper on the order page.
     const history = await db.from('order_status_history').select('from_status, to_status, changed_by, note, created_at').eq('order_id', id).order('created_at', { ascending: true });
     // M4: the buyer's 24-hour window decides whether a confirmation is free (free-form) or a paid template.
-    const conv = order.data.conversation_id ? await db.from('conversations').select('window_expires_at, channel').eq('id', order.data.conversation_id).maybeSingle() : null;
+    const conv = order.data.conversation_id ? await db.from('conversations').select('window_expires_at, channel, site').eq('id', order.data.conversation_id).maybeSingle() : null;
     return reply.send({
       order: order.data,
       items: items.data ?? [],
@@ -147,6 +152,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       history: history.data ?? [],
       windowExpiresAt: conv?.data?.window_expires_at ?? null,
       website: conv?.data?.channel === 'website', // no window there: the buyer reads it in the chat box
+      site: conv?.data?.site ?? null,
       pendingBuyerNotice: order.data.pending_buyer_notice ?? null,
       noticePricePaisa: loadConfig().META_UTILITY_RATE_PAISA,
     });
@@ -181,14 +187,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   // ── Inbox / Conversations ──
   app.get('/api/v1/admin/conversations', async (req, reply) => {
     const mid = req.merchantCtx!.merchantId;
-    const { data } = await db.from('conversations').select('id, status, current_state, last_message_at, unread_count, customers(name, wa_id, wa_opt_in_status, is_blocked)').eq('merchant_id', mid).neq('status', 'closed').order('last_message_at', { ascending: false, nullsFirst: false }).limit(50);
+    const { data } = await db.from('conversations').select('id, status, current_state, last_message_at, unread_count, channel, site, customers(name, wa_id, wa_opt_in_status, is_blocked)').eq('merchant_id', mid).neq('status', 'closed').order('last_message_at', { ascending: false, nullsFirst: false }).limit(50);
     return reply.send({ conversations: data ?? [] });
   });
 
   app.get('/api/v1/admin/conversations/:id', async (req, reply) => {
     const mid = req.merchantCtx!.merchantId;
     const { id } = req.params as { id: string };
-    const convo = await db.from('conversations').select('id, status, current_state, window_expires_at, customers(id, name, wa_id, wa_opt_in_status, wa_opt_in_at, is_blocked)').eq('id', id).eq('merchant_id', mid).maybeSingle();
+    const convo = await db.from('conversations').select('id, status, current_state, window_expires_at, channel, site, customers(id, name, wa_id, wa_opt_in_status, wa_opt_in_at, is_blocked)').eq('id', id).eq('merchant_id', mid).maybeSingle();
     if (!convo.data) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'conversation not found' } });
     // P8: the NEWEST 200, returned oldest-first for the chat view (a long chat used to show its first 200 and nothing since).
     const messages = await db.from('messages').select('direction, sender, type, body, status, created_at').eq('conversation_id', id).order('created_at', { ascending: false }).limit(200);

@@ -2,13 +2,16 @@
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Activity, ArrowLeft, ArrowLeftRight, BarChart3, Bell, CreditCard, Inbox, LayoutDashboard, LogOut, Menu, MessagesSquare, Package, ScrollText, Settings, ShieldCheck, ShoppingBag, Store, X, type LucideIcon } from 'lucide-react';
+import { Activity, ArrowLeft, ArrowLeftRight, BarChart3, Bell, CreditCard, Globe, Inbox, LayoutDashboard, LogOut, Menu, MessagesSquare, Package, ScrollText, Settings, ShieldCheck, ShoppingBag, Store, X, type LucideIcon } from 'lucide-react';
 import { api, apiJson, hasSession, signOut } from '../lib/api';
 import { disablePush } from '../lib/push';
 import Wordmark from '../components/Wordmark';
 import ThemeToggle from './ThemeToggle';
 
 const PRODUCT_NAME = process.env.NEXT_PUBLIC_PRODUCT_NAME || 'Sahulatcart';
+/** In the menu only for a shop the founders opened the website bot for. Remembered between pages, so it does not blink on each one. */
+const WEBSITE = '/website';
+let websiteOpen = false;
 // Two groups: daily operations first, shop setup second.
 const NAV: { section: string; items: { href: string; label: string; Icon: LucideIcon }[] }[] = [
   {
@@ -25,6 +28,7 @@ const NAV: { section: string; items: { href: string; label: string; Icon: Lucide
     items: [
       { href: '/catalog', label: 'Catalog', Icon: Package },
       { href: '/analytics', label: 'Analytics', Icon: BarChart3 },
+      { href: WEBSITE, label: 'Website', Icon: Globe },
       { href: '/billing', label: 'Billing', Icon: CreditCard },
       { href: '/settings', label: 'Settings', Icon: Settings },
     ],
@@ -59,6 +63,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
   const [hasShop, setHasShop] = useState(false);
   const [platformUnread, setPlatformUnread] = useState(0);
   const [suspension, setSuspension] = useState<string | null>(null);
+  const [website, setWebsite] = useState(websiteOpen);
 
   useEffect(() => {
     hasSession().then((ok) => { if (!ok) router.replace('/login'); else setReady(true); });
@@ -109,8 +114,11 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
       })
       .catch(() => { /* network error: not an answer about who this is; leave things as they are */ });
     if (!platform) {
-      apiJson<{ merchant?: { status?: string; settings?: { suspension?: { reason?: string } } } }>('/api/v1/admin/me')
-        .then((r) => setSuspension(r.merchant?.status === 'suspended' ? (r.merchant.settings?.suspension?.reason ?? 'no reason given') : null))
+      apiJson<{ websiteBot?: boolean; merchant?: { status?: string; settings?: { suspension?: { reason?: string } } } }>('/api/v1/admin/me')
+        .then((r) => {
+          setSuspension(r.merchant?.status === 'suspended' ? (r.merchant.settings?.suspension?.reason ?? 'no reason given') : null);
+          setWebsite(websiteOpen = r.websiteBot === true);
+        })
         .catch(() => {});
     }
   }, [ready, platform, router]);
@@ -158,7 +166,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
             <div key={section}>
               <div className="nav-section">{section}</div>
               <div className="nav-group">
-                {items.map(({ href, label, Icon }) => {
+                {items.filter((x) => x.href !== WEBSITE || website).map(({ href, label, Icon }) => {
                   const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
                   return (
                     <Link key={href} href={href} className={`nav-link ${active ? 'active' : ''}`} aria-current={active ? 'page' : undefined}>

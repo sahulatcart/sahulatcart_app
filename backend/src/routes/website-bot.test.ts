@@ -162,6 +162,58 @@ describe('what each website sells, and its name', () => {
   });
 });
 
+describe('the Website page', () => {
+  const ago = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+  const chat = (o: Record<string, unknown> = {}) => db.add('conversations', { merchant_id: ALI, channel: 'website', site: 'clothes.pk', status: 'bot_active', current_state: 'completed', last_message_at: ago(1), window_expires_at: ago(-23), ...o });
+  const order = (c: ReturnType<typeof db.add>, number: string, o: Record<string, unknown> = {}) => {
+    const row = db.add('orders', { merchant_id: ALI, conversation_id: c.id, order_number: number, status: 'confirmed', payment_method: 'cod', payment_status: 'cod_pending', total: 100000, placed_at: ago(1), created_at: ago(1), delivery_name: 'Ahmed', delivery_phone: '923017654321', ...o });
+    db.add('order_items', { merchant_id: ALI, order_id: row.id, name_snapshot: 'Polo', quantity: 2, line_total: row.total });
+    return row;
+  };
+  const report = async (who = 'owner', days = '') => call(who, 'GET', `/admin/website-bot/report${days}`);
+  beforeEach(async () => { await open(ALI); await turnOn('owner', ['clothes.pk', 'shoes.pk']); });
+
+  it('counts website chats and orders only: no WhatsApp, no other shop', async () => {
+    order(chat(), 'SC-1');
+    order(chat({ site: 'shoes.pk' }), 'SC-2', { total: 300000, placed_at: ago(0.5) });
+    order(chat({ site: 'shoes.pk' }), 'SC-3', { status: 'cancelled', placed_at: ago(2) });
+    chat({ status: 'human_takeover', current_state: 'handoff' });
+    chat({ current_state: 'greeting', site: null }); // our test page, and nobody asked about buying
+    chat({ current_state: 'browsing', last_message_at: ago(30), window_expires_at: ago(6) });
+    order(chat({ channel: 'whatsapp', site: null }), 'SC-4', { total: 777700 });
+    order(db.add('conversations', { merchant_id: OTHER, channel: 'website', site: 'x.pk', status: 'bot_active', current_state: 'completed', last_message_at: ago(1) }), 'SC-5', { merchant_id: OTHER, total: 888800 });
+
+    const r = (await report()).json();
+    expect(r).toMatchObject({
+      days: 30, totalOrders: 3, salesRevenue: 400000,
+      visitors: { all: 6, byBot: 5 },
+      chats: { closed: 2, quiet: 1, lost: 2, open: 0, lostWhy: { handedOver: 1, cancelled: 1 } },
+      messages: { used: 0, limit: 3000, extra: 0 },
+      topProducts: [{ name: 'Polo', units: 4, revenue: 400000 }],
+    });
+    expect(r.sites).toEqual([
+      { host: 'shoes.pk', chats: 2, orders: 1, sales: 300000 },
+      { host: 'clothes.pk', chats: 3, orders: 1, sales: 100000 },
+      { host: null, chats: 1, orders: 0, sales: 0 },
+    ]);
+    expect(r.orders.map((o: { number: string }) => o.number)).toEqual(['SC-2', 'SC-1', 'SC-3']);
+    expect(r.orders[0]).toMatchObject({ items: 'Polo x2', name: 'Ahmed', phone: '923017654321', host: 'shoes.pk', total: 300000 });
+    expect(JSON.stringify(r)).not.toMatch(/7777|8888/);
+  });
+
+  it('is there for the whole shop once it is open, and in the menu only then', async () => {
+    const menu = async (who: string) => (await call(who, 'GET', '/admin/me')).json().websiteBot;
+    expect([(await report('staff')).statusCode, (await report('other')).statusCode, await menu('staff'), await menu('other')]).toEqual([200, 403, true, false]);
+    await open(ALI, false);
+    expect([(await report()).statusCode, await menu('owner')]).toEqual([403, false]);
+  });
+
+  it('offers the same periods as Analytics', async () => {
+    expect((await report('owner', '?days=7')).json().series).toHaveLength(7);
+    for (const bad of ['90', 'abc', '36500']) expect((await report('owner', `?days=${bad}`)).statusCode).toBe(400);
+  });
+});
+
 it('the advance rule is an amount, saved with the other settings', async () => {
   const rule = (v: unknown) => call('owner', 'PATCH', '/admin/settings', { settings: { websiteAdvanceAbove: v } });
   expect((await rule(500000)).statusCode).toBe(200);

@@ -2,6 +2,28 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-31 — Website chat, step 3: the Website page, and which chat or order came from a website (not deployed)
+
+**Asked:** a dashboard that shows which orders came from the website and how many chats the bot handled.
+
+**Now.** "Website" in the menu, only for a shop the founders opened: chats and how many the bot handled alone,
+orders, sales, the month's messages, how the chats ended, sales by day, the newest 20 orders with the
+customer's number, top products, and sales by website. Inbox and Orders show the website's address.
+
+- **The numbers are Analytics' own.** The page filters the rows and calls the same `buildReport()`, so the two
+  pages cannot count a sale differently. The chart cards moved out of the Analytics page into
+  `ReportParts.tsx`; Analytics shows what it did before.
+- **The owner could not answer a website visitor after 24 hours.** The backend allowed it since step 1; the
+  inbox still applied WhatsApp's rule and disabled the box.
+- **Every visitor was "Website visitor" in the inbox.** They get the name they give for the delivery, once; a
+  name already changed is left alone.
+- **`GET /admin/conversations`, `/orders` and `/me` now need migration 0024**: apply it before this deploys, or
+  the inbox and the orders list come back empty for every shop, WhatsApp included.
+
+**Checked:** 860 backend tests, one with WhatsApp orders and another shop's orders that must not appear;
+typecheck, lint, the portal's production build; in a browser with a month of made-up sales, on a phone width,
+in dark mode, and as a shop that is not open (no menu item, and the page says so).
+
 ## 2026-12-30 — Website chat: advance payment, and two rules against fake orders (not deployed)
 
 **Asked:** a way to pay in advance on the website; advance payment for orders above an amount; at most three
