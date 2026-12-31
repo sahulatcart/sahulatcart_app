@@ -43,7 +43,7 @@ describe('the merchant’s button', () => {
   it('is locked until the founders open the shop, and the server refuses it too', async () => {
     expect(await mine()).toEqual({ view: 'hidden', shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, advanceAbove: null, sites: [], messages: { used: 0, limit: 3000, extra: 0 }, maxSites: 3 });
     const r = await turnOn('owner');
-    expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'Buy Pro to use the website bot' }]);
+    expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'The website bot comes with Pro. Pro is coming soon' }]);
     // Being on Pro does not open it either: only the founders do.
     db.add('subscriptions', { merchant_id: ALI, plan: 'pro', status: 'active' });
     expect(await mine()).toMatchObject({ view: 'hidden', plan: 'pro' });

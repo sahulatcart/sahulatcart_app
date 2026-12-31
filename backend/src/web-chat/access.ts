@@ -32,7 +32,7 @@ export async function changeWebsiteAccess(db: SupabaseClient, by: string | null,
 
 export const openFor = (a: WebsiteAccess, merchantId: string): boolean => a.on && a.shops.includes(merchantId);
 
-/** What the shop sees of it in the portal: everything, the same places blurred with "Buy Pro", or nothing at all. */
+/** What the shop sees of it in the portal: everything, the same places blurred with "Ask for Pro", or nothing at all. */
 export type WebsiteView = 'open' | 'locked' | 'hidden';
 export const viewFor = (a: WebsiteAccess, merchantId: string): WebsiteView => (openFor(a, merchantId) ? 'open' : a.announced ? 'locked' : 'hidden');
 

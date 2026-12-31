@@ -43,7 +43,7 @@ export default function BillingPage() {
   const [b, setB] = useState<Billing | null>(null);
   const [refs, setRefs] = useState<Record<string, string>>({});
   const [want, setWant] = useState<'basic' | 'pro'>('basic');
-  // "Buy Pro" on the locked website bot leads here.
+  // "Ask for Pro" on the locked website bot leads here.
   const ready = !!b;
   useEffect(() => { if (ready && new URLSearchParams(window.location.search).get('plan') === 'pro') { setWant('pro'); document.getElementById('want')?.scrollIntoView({ block: 'center' }); } }, [ready]);
   const [busy, setBusy] = useState(false);
@@ -134,7 +134,7 @@ export default function BillingPage() {
             </div>
             <button className="btn ghost" onClick={request} disabled={busy || want === b.plan}><Send aria-hidden /> Ask for this plan</button>
           </div>
-          {b.websiteBot !== 'hidden' && <div className="hint">Pro also puts the bot on your own website: up to 3 websites, 3,000 messages a month.</div>}
+          {b.websiteBot !== 'hidden' && <div className="hint">Pro is coming soon. It also puts the bot on your own website: up to 3 websites, 3,000 messages a month.</div>}
           {s?.requestedPlan && <div className="hint">Requested: {humanize(s.requestedPlan)}. We apply it and confirm by notification.</div>}
         </div>
 

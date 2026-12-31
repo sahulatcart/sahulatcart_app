@@ -13,7 +13,7 @@ import { useToast } from './Toast';
 /**
  * The bot on the merchant's own website (backend/src/web-chat). Two switches: the founders open it for
  * a shop (WebsiteBotShops in Access, WebsiteBotShop on the shop's page), and only then does the
- * merchant's own switch (WebsiteBotRow) work. Until then the merchant sees it blurred (WebsiteBotLocked): "Buy Pro", or
+ * merchant's own switch (WebsiteBotRow) work. Until then the merchant sees it blurred (WebsiteBotLocked): "Ask for Pro", or
  * on Pro already, whom to contact. The plan alone never opens it; the founders' switch decides.
  */
 
@@ -224,7 +224,7 @@ export function WebsiteBotRow({ botOn, codOn, hasBank }: { botOn: boolean; codOn
         <div className="locked-note">
           <span><Lock size={14} aria-hidden /> {b.plan === 'pro'
             ? <><a className="link" href={`${siteUrl}/support.html`} target="_blank" rel="noreferrer">Contact {PRODUCT_NAME}</a> for website bot activation</>
-            : <><Link className="link" href="/billing?plan=pro">Buy Pro</Link> to use the website bot</>}</span>
+            : <>Pro is coming soon. <Link className="link" href="/billing?plan=pro">Ask for Pro</Link></>}</span>
           <Switch label={`Website bot, locked. ${lockedTitle(b.plan)}`} checked={false} locked />
         </div>
       </div>
@@ -413,7 +413,7 @@ export function WebsiteBotShop({ shopId, name, bot, own, onSaved }: { shopId: st
           <div className="t"><Globe size={16} aria-hidden /> Website bot</div>
           <div className="d">{bot.open
             ? `Open. The owner sees the on/off button, and has it ${own?.enabled ? 'on' : 'off'}. ${count(bot.messages.used)} of ${count(bot.messages.limit)} messages this month, ${count(bot.messages.extra)} extra left.`
-            : `Closed. The owner sees a blurred button and “${bot.plan === 'pro' ? `Contact ${PRODUCT_NAME} for website bot activation` : 'Buy Pro to use the website bot'}”, once Access shows it to all merchants.`}</div>
+            : `Closed. The owner sees a blurred button and “${bot.plan === 'pro' ? `Contact ${PRODUCT_NAME} for website bot activation` : 'Pro is coming soon. Ask for Pro'}”, once Access shows it to all merchants.`}</div>
           <div className="mt-1"><AccessFacts s={bot} /></div>
           {!bot.on && <div className="d strong">It is stopped for every shop right now: <Link href="/platform/access" className="link">Access</Link>.</div>}
           {bot.on && bot.open && own?.enabled && <div className="d"><TestLink shopId={shopId} /></div>}
@@ -452,7 +452,7 @@ export function WebsiteBotShops() {
     const r = await api('/api/v1/platform/website-bot', { method: 'PUT', body: JSON.stringify({ announced }) }).catch(() => null);
     setSaving(false);
     if (!r?.ok) { setB((x) => x && { ...x, announced: !announced }); return toast(r ? await apiError(r) : 'No connection. Try again.', 'error'); }
-    toast(announced ? 'Every merchant sees the website bot now, blurred, with “Buy Pro”' : 'Only the shops you opened see the website bot', 'success');
+    toast(announced ? 'Every merchant sees the website bot now, blurred, with “Ask for Pro”' : 'Only the shops you opened see the website bot', 'success');
   }
 
   return (
@@ -472,7 +472,7 @@ export function WebsiteBotShops() {
             </div>
           )}
           <div className="setting-row pad">
-            <div><div className="t">Show it to all merchants</div><div className="d">{b.announced ? 'The other shops see it blurred, with “Buy Pro to use the website bot”.' : 'Off while you test: only the shops you opened below know that it exists.'}</div></div>
+            <div><div className="t">Show it to all merchants</div><div className="d">{b.announced ? 'The other shops see it blurred, with “Pro is coming soon. Ask for Pro”.' : 'Off while you test: only the shops you opened below know that it exists.'}</div></div>
             <Switch label="Show the website bot to all merchants" checked={b.announced} busy={saving} onChange={(v) => void announce(v)} />
           </div>
           <ul className="switch-list">

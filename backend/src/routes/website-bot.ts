@@ -30,7 +30,7 @@ export async function websiteBotRoutes(app: FastifyInstance): Promise<void> {
     const refuse = (status: number, code: string, message: string) => reply.code(status).send({ error: { code, message } });
     if (!isManager(c)) return refuse(403, 'FORBIDDEN', 'Owner or manager only');
     const now = await state(db, c.merchantId);
-    if (now.view !== 'open') return refuse(403, 'website_bot_locked', now.plan === 'pro' ? `Contact ${loadConfig().PRODUCT_NAME} for website bot activation` : 'Buy Pro to use the website bot');
+    if (now.view !== 'open') return refuse(403, 'website_bot_locked', now.plan === 'pro' ? `Contact ${loadConfig().PRODUCT_NAME} for website bot activation` : 'The website bot comes with Pro. Pro is coming soon');
     const b = (req.body ?? {}) as { enabled?: unknown; sites?: unknown };
     if (typeof b.enabled !== 'boolean' || !Array.isArray(b.sites) || b.sites.length > WEBSITES_PER_SHOP) return refuse(400, 'BAD', `enabled and up to ${WEBSITES_PER_SHOP} website addresses are required`);
     const links = b.sites.map(normalizeWebsite);

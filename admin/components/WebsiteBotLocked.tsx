@@ -37,9 +37,10 @@ function HowToGet({ plan, onGo }: { plan: string; onGo?: () => void }) {
   const siteUrl = useSiteUrl();
   return plan === 'pro'
     ? <a className="btn" href={`${siteUrl}/support.html`} target="_blank" rel="noreferrer">Contact {PRODUCT_NAME}</a>
-    : <Link className="btn" href="/billing?plan=pro" onClick={onGo}>Buy Pro</Link>;
+    : <Link className="btn" href="/billing?plan=pro" onClick={onGo}>Ask for Pro</Link>;
 }
-export const lockedTitle = (plan: string): string => (plan === 'pro' ? `You are on Pro. ${PRODUCT_NAME} turns the website bot on for you` : 'Buy Pro to use the website bot');
+/** Pro is not sold yet, as on pricing.html. The day it is: "Buy Pro" here, in WebsiteBotRow, in Billing's hint and in routes/website-bot.ts. */
+export const lockedTitle = (plan: string): string => (plan === 'pro' ? `You are on Pro. ${PRODUCT_NAME} turns the website bot on for you` : 'The website bot comes with Pro. Pro is coming soon');
 
 /** The small "i" beside the locked button: what the website bot is and can do. */
 export function WebsiteBotInfo({ offer }: { offer: Offer }) {

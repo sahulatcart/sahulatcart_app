@@ -364,7 +364,7 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   holds all of it; the answer is cached for 30 s, so a route that changes either switch must call
   `forgetShops()`.
 - **The plan never opens the bot; the founders' switch does** (the owner's decision, 2026-12-30). It is sold
-  as part of Pro, so a closed shop that is not on Pro reads "Buy Pro", but a founder may open any
+  as part of Pro, so a closed shop that is not on Pro reads "Pro is coming soon. Ask for Pro" (until Pro is sold), but a founder may open any
   shop and a Pro shop stays closed until one does. Access marks an open shop that is not on Pro, and a Pro shop
   that is not open; changing a plan does not close it.
 - **What a shop sees is `viewFor()`** (`web-chat/access.ts`): `open` everything, `locked` the same places blurred with
