@@ -3,7 +3,9 @@
 // ask for it. Each has a second test for the day the model misreads the same words: the code
 // still does nothing but ask.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { M, addCap, address, askPrice, buy, convo, db, h, notes, offer, order, placeBank, placeCod, say, shop, stock, tap, toPayment } from '../test-support/flow-harness';
+import { M, WA, ctx, addCap, address, askPrice, buy, convo, db, h, notes, offer, order, placeBank, placeCod, say, shop, stock, tap, toPayment } from '../test-support/flow-harness';
+import type { NormalizedMessage } from '../whatsapp/types';
+import { runOrchestrator } from './orchestrator';
 import { etaLine, markDispatched, markPreparing } from './order-stages';
 import { rejectPayment } from './payment-service';
 
@@ -223,6 +225,14 @@ it('a buyer’s cancel that crosses the merchant’s "preparing" cancels nothing
   db.from = from as typeof db.from;
   expect(said).not.toContain('cancel kar diya');
   expect([order().status, stock(), convo().status]).toEqual(['preparing', left, 'human_takeover']);
+});
+
+it.each([[5, 'draft'], [0, 'confirmed'], [600, 'confirmed']])('a WhatsApp "COD" sent %i seconds before the read-back: %s', async (seconds, status) => {
+  await toPayment();
+  const id = 'in.timed';
+  const at = Math.floor((Date.parse(convo().context.confirm.at) - seconds * 1000) / 1000);
+  await runOrchestrator(db.client, ctx, { waMessageId: id, from: WA, type: 'text', rawType: 'text', text: 'COD', profileName: null, raw: { id, from: WA, type: 'text', timestamp: String(at) } } as NormalizedMessage);
+  expect(order().status).toBe(status);
 });
 
 it('"ok" to the bank details is not a second order', async () => {

@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **58 files, 915 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **59 files, 1,024 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -401,6 +401,8 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   orders above `settings.websiteAdvanceAbove` (paisa, null: never) take only a bank transfer, and one number
   can have three undelivered website orders; the fourth goes to the owner (`tooManyOpen()`). **Ask
   `kindsFor(t, total)`, never `t.pm.kinds`, whether an order may be cash on delivery.**
+  More than 20 pieces of one product (`MAX_WEBSITE_QTY`) goes to the owner: a placed order holds stock, and nobody
+  there has proven who they are.
 - **An order placed somewhere else** (WhatsApp, another phone) is answered on the website only for its number
   **and** the mobile number on it ([orchestrator/order-lookup.ts](backend/src/orchestrator/order-lookup.ts)):
   order numbers count up, so one alone would open everybody's. The visitor gets its status and the merchant's
@@ -442,7 +444,13 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   is two lists (`GET /admin/conversations?channel=`), 50 chats each: one list let visitors push buyers off it.
   **When a website chat is off, nobody reads what is written to it**: a reply is refused (409 `WEBSITE_OFF`) and
   an order update also tells the merchant to call (`canRead()` in `web-chat/access.ts`).
-- These routes set CORS headers themselves. They are the one exception to "no CORS".
+- These routes set CORS headers themselves. They are the one exception to "no CORS". A refusal carries them too, or the
+  browser hides the 403 and the chat box cannot say that the chat is closed.
+- **`seen` travels with each message** (the newest line on the visitor's screen). A yes written before the bot's last
+  message is `message.early` and confirms nothing (`wroteBefore()`); WhatsApp uses Meta's time of sending for the same.
+  A message sent again after more was said is not run (`TOO_OLD`).
+- **Two marks in a chat's context:** `releasedAt` (set by "Hand back", kept through every reset: the day's 40 answers
+  count from it) and `support` (handed over for a problem, not a purchase: Analytics leaves the chat out).
 
 ### Templates and the 24-hour cost rule (M4, since 2026-10-13)
 
@@ -577,6 +585,7 @@ break:
   is not in the facts or the situation (the same `priceGuardOk` as a phrased price; the buyer's
   text is never a source), or if it claims an order action (`ACTION_CLAIM_RE`: "confirm ho gaya",
   "cancel kar diya"). Dropped mid-checkout, the read-back is restated.
+  Numbers from the buyer's own delivery details do not count (`t.numbers`): "House 500" is no price.
 - **"Malik se confirm kar ke batata hoon" tells the merchant** (`askMerchant()`: unread count, and
   a `bot_needs_help` notification at most once in ten minutes per chat). The promise was empty
   before: no notification was written.
@@ -585,6 +594,8 @@ break:
   the chat to the merchant with a note naming the order. "COD kar dein" on a bank order waiting for
   payment is asked back (`askSwitch()`), and that check sits **before** the change hand-over,
   because the live model reads it as a payment choice *and* a change.
+  **An order named by its number is the one that is meant** (`t.named`, read by code), whichever came last and whatever
+  is being built. Once its payment screenshot has arrived, only the merchant cancels it.
 - **A problem** ("abhi tak nahi mila", a complaint, asking for a person) is `needsHuman` → handoff,
   before anything else in `dispatch()`.
 - **An unplaced checkout idle for 24 hours is dropped** at the buyer's next message (`settle()`),
@@ -607,6 +618,9 @@ Still decided in code, before the model is asked:
 
 - **Human takeover**: if `conversations.status === 'human_takeover'`, the bot stays silent — it only
   stores the message and bumps `unread_count`.
+  It is asked again after every AI call (`stillOurs()`): the merchant may have taken the chat while the model was
+  thinking. "Hand back" drops the question the bot was waiting on, or a yes to the merchant's own offer would place the
+  order at the bot's price. A hand-over by the bot raises `unread_count`: that is what puts it on the dashboard.
 - **Opted-out and blocked customers** (P5, since 2026-10-13) are handled the same way, and
   **first**, before the merchant is even read: `customers.wa_opt_in_status='out'` or
   `is_blocked` → store, bump `unread_count`, no reply, no LLM call. The exact words `start` /
@@ -619,10 +633,13 @@ Still decided in code, before the model is asked:
 - **AI down → hand off.** If the turn read fails (quota, outage, bad key, an answer that is not
   the JSON asked for), the chat goes to `handoff()` with a "Bot needs help" notification. Never
   promise a follow-up the bot can't deliver.
+- **A read that failed is not "nothing there".** `must()` throws `NotRead` before anything is said. On a website the
+  visitor sends again; on WhatsApp the event stays `received` and the sweeper replays it, but not once the buyer has
+  written again: an old "haan" would answer the newer question. After three tries the merchant is told.
 - **Template-only replies.** `TEMPLATE_ONLY_KINDS` in [llm/types.ts](backend/src/llm/types.ts) are
   procedural lines (send screenshot, handoff, clarify, order status, …) that always use
   `fallbackText()` — no LLM call. `compose()` phrases only the lines that carry a price (quote,
-  counter, accept, hold, upsell) and the greeting. A new line that says the same thing every time
+  counter, accept, hold) and the greeting. A new line that says the same thing every time
   is a template or a plain string, not a model call.
 - **Ambiguous products.** `resolveProduct()` returns *several* candidates when a mention fits more than
   one product ("shirt" → T-Shirt, Dress Shirt); the bot keeps the active one if it is among them, else
@@ -852,7 +869,8 @@ Rules that are easy to break:
   any non-terminal order can be cancelled. Dispatch tells the buyer through `notifyBuyer(…, 'order_sent')`:
   free text inside the 24-hour window, else the paid notice on the order page. Unpaid bank orders
   expire hourly in production ([lib/jobs.ts](backend/src/lib/jobs.ts), `settings.unpaidExpiryHours`
-  6–72, default 24); an order with a `payment_claims` row is never expired. Migration 0015.
+  6–72, default 24); an order whose screenshot waits
+  for review is never expired, and after a refused one the buyer has the same hours again. Migration 0015.
 - Merchant input is validated in [lib/validation.ts](backend/src/lib/validation.ts) (product fields,
   negotiation defaults, settings). A price is never 0 and `maxDiscountPct` is 0–100 — a typo of 150
   would otherwise put every floor at Rs 0.
@@ -867,6 +885,9 @@ Rules that are easy to break:
   send, and reload only if the server says no. A round trip from Pakistan is about half a second,
   and two of them looked like "nothing happened". `apiJson()` shares concurrent identical GETs, and
   the Supabase config is cached per tab in `sessionStorage` `sk_cfg`.
+  **`api()` never rejects** (since 2026-12-31): with no connection it answers 503 `OFFLINE`, and the shell shows a line.
+  A page that changes before the server has answered keeps what it showed and puts it back on a failure: "Verify" once
+  showed an unpaid order as Paid. A list that could not be read stays empty of rows, never "no orders yet".
 - **The browser never calls `supabase.co`** (since 2026-12-29): a Jazz line could not reach it, so a
   merchant there could not log in. `getSupabase()` points at the portal's own `/sb`, and
   [admin/lib/relay.ts](admin/lib/relay.ts) passes on an allow-list: the login calls, product pictures and

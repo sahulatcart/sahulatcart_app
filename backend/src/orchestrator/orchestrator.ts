@@ -1195,7 +1195,9 @@ async function onTap(t: Turn, id: string, pending: Pending | null): Promise<void
 function wroteBefore(m: NormalizedMessage, p: Pending): boolean {
   const raw = m.raw as { interactive?: unknown; timestamp?: string } | null;
   if (raw?.interactive) return false;
-  return m.early === true || Number(raw?.timestamp) * 1000 + 999 < Date.parse(p.at); // Meta's time of sending, in whole seconds; NaN is never smaller
+  // On WhatsApp by Meta's time of sending, in whole seconds. More than a minute apart is a clock that is wrong, not a quick buyer: asking again for ever would be worse.
+  const before = Date.parse(p.at) - Number(raw?.timestamp) * 1000;
+  return m.early === true || (before > 999 && before < 60_000);
 }
 
 /**

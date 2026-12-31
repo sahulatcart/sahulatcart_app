@@ -2,6 +2,41 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-31 — Website chat: three testers who had never seen it, about 75 fixes (not deployed)
+
+**Asked:** test the web bot again from the start with two or three agents that know nothing about it; they write test
+cases and check each one; fix what they find.
+
+Each tester got only a page on what the bot should do, wrote cases from it before reading any code, and had a copy of
+the system of their own: a customer (96 cases, 23 failed), the shop owner, staff and founders (75, 20 failed), and
+somebody who cheats (54, 11 failed). Nobody could read another visitor's chat, reach another shop, buy under the lowest
+price, pay cash above the limit or get an order marked paid.
+
+**The worst ones.** Most sat in code that WhatsApp uses too, so **the live WhatsApp bot changes with this merge.**
+- "SC-1033 cancel kar do" while another order was being built cancelled the one being built. A named order is now the
+  one that is meant, for cancel, change, status and Cash on Delivery.
+- After the owner's own offer ("5500 mein de deta hoon") and "Hand back", the buyer's "ok" placed the order at the
+  bot's price. Hand back now drops the open question.
+- A complaint sent together with the mobile number the bot had asked for was answered with the order's status.
+- With no connection "Verify" showed an order as Paid while nothing was saved, and a reply in the inbox vanished:
+  `api()` rejected, and some 45 callers did not catch it. It answers like any other failure now.
+- A chat the bot handed over was on neither the dashboard nor the inbox's count: `unread_count` stayed 0.
+- A failed read was taken for "nothing there": the bot answered over the owner, or forgot the order.
+- A refused screenshot kept the order, and its stock, for good.
+
+**The first fixes had bugs of their own**, found by sending two testers back with the fixed code; no test of ours saw
+them. Taking "#123" for an order number threw away the mobile number in "House #123, … 0300-…". Repeating the bank
+details on request also answered "kahan gaye mere paise?". Replaying a failed WhatsApp message let an old "haan" place
+a newer order, and two quick "haan" did the same on a website. Test the fix, not only the bug.
+
+**Rules that are new:** more than 20 pieces of one product on a website go to the owner; an order whose screenshot has
+arrived is cancelled only by the owner; after a refused screenshot the order expires after the shop's usual hours.
+
+**Known and left:** a reload shows the newest 50 lines and one's own picture as text; small orders under many made-up
+numbers can still hold stock.
+**Checked:** 1,024 backend tests, of which some 110 are new; the portal's pages have no tests of their own and were
+checked in the browser; typecheck, lint, production build. **Not checked:** the real AI, real phones, live WhatsApp.
+
 ## 2026-12-31 — Website chat: shops without it see it blurred, with "Buy Pro" (not deployed)
 
 **Asked:** a shop with the website bot sees everything that belongs to it; a Basic shop sees the same places
