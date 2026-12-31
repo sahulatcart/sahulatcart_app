@@ -216,9 +216,11 @@ export async function runBillingJob(db: SupabaseClient, now: Date = new Date()):
 /** FR-P7.5: the console marks a transfer received: the invoice is paid and the period runs to the invoice's end. */
 export async function markInvoicePaid(db: SupabaseClient, invoiceId: string, adminAuthUserId: string | null, now: Date = new Date()): Promise<{ ok: true } | { ok: false; status: 404 | 409; message: string }> {
   const kind = await db.from('invoices').select('website_messages').eq('id', invoiceId).maybeSingle();
+  // Unread is not "a plan's invoice": a message pack taken for one would overwrite the shop's paid period.
+  if (kind.error) throw new Error(`invoice not read: ${kind.error.message}`);
   if (kind.data?.website_messages) return payWebsiteMessages(db, invoiceId, adminAuthUserId);
   const { data: paid } = await db.from('invoices').update({ status: 'paid', paid_at: now.toISOString(), marked_by_platform_admin: adminAuthUserId })
-    .match({ id: invoiceId, status: 'due' }).select('id, merchant_id, subscription_id, plan, period_start, period_end, amount_paisa').maybeSingle();
+    .match({ id: invoiceId, status: 'due' }).is('website_messages', null).select('id, merchant_id, subscription_id, plan, period_start, period_end, amount_paisa').maybeSingle();
   if (!paid) {
     const any = await db.from('invoices').select('id').eq('id', invoiceId).maybeSingle();
     return any.data ? { ok: false, status: 409, message: 'invoice is not due' } : { ok: false, status: 404, message: 'invoice not found' };

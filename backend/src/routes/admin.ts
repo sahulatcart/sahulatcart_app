@@ -9,7 +9,7 @@ import { NEW_MERCHANT_SETTINGS, signupGate } from '../lib/signup';
 import { computeReadiness } from '../lib/readiness';
 import { startOfTodayKarachi } from '../lib/hours';
 import { cancelOrder, markCodCollected, rejectPayment, verifyPayment, type ActionResult, type Actor } from '../orchestrator/payment-service';
-import { openFor, websiteAccess } from '../web-chat/access';
+import { canRead, openFor, websiteAccess } from '../web-chat/access';
 import { signedScreenshotUrl } from '../whatsapp/media';
 import { sendText } from '../whatsapp/client';
 import { isWebVisitor } from '../web-chat/channel';
@@ -185,10 +185,20 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/v1/admin/orders/:id/cancel', orderAction(true, (a, id, b) => cancelOrder(db, a, id, reason(b))));
 
   // ── Inbox / Conversations ──
+  /** The newest 50. `?channel=whatsapp|website` gives one inbox, with how many chats wait unread in each: visitors of a busy website must not push the WhatsApp buyers off the list. */
   app.get('/api/v1/admin/conversations', async (req, reply) => {
     const mid = req.merchantCtx!.merchantId;
-    const { data } = await db.from('conversations').select('id, status, current_state, last_message_at, unread_count, channel, site, customers(name, wa_id, wa_opt_in_status, is_blocked)').eq('merchant_id', mid).neq('status', 'closed').order('last_message_at', { ascending: false, nullsFirst: false }).limit(50);
-    return reply.send({ conversations: data ?? [] });
+    const { channel } = req.query as { channel?: string };
+    const one = channel === 'whatsapp' || channel === 'website' ? channel : null;
+    let q = db.from('conversations').select('id, status, current_state, last_message_at, unread_count, channel, site, customers(name, wa_id, wa_opt_in_status, is_blocked)').eq('merchant_id', mid).neq('status', 'closed');
+    if (one) q = q.eq('channel', one);
+    const unread = (c: string) => db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('channel', c).neq('status', 'closed').gt('unread_count', 0);
+    const [list, whatsapp, website] = await Promise.all([
+      q.order('last_message_at', { ascending: false, nullsFirst: false }).limit(50),
+      one ? unread('whatsapp') : null,
+      one ? unread('website') : null,
+    ]);
+    return reply.send({ conversations: list.data ?? [], ...(one ? { unread: { whatsapp: whatsapp?.count ?? 0, website: website?.count ?? 0 } } : {}) });
   });
 
   app.get('/api/v1/admin/conversations/:id', async (req, reply) => {
@@ -232,7 +242,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const { id } = req.params as { id: string };
     const text = (req.body as { text?: string })?.text?.trim();
     if (!text) return reply.code(400).send({ error: { code: 'BAD', message: 'text required' } });
-    const convo = await db.from('conversations').select('whatsapp_number_id, merchant_id, window_expires_at, customers(wa_id)').eq('id', id).single();
+    const convo = await db.from('conversations').select('whatsapp_number_id, merchant_id, window_expires_at, site, customers(wa_id)').eq('id', id).single();
     if (convo.data?.merchant_id !== mid) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'not found' } });
     const waId = (convo.data?.customers as { wa_id?: string } | null)?.wa_id;
     const website = !!waId && isWebVisitor(waId); // no WhatsApp number and no 24-hour window: it shows in the chat box
@@ -240,11 +250,15 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     if (!website && convo.data.window_expires_at && new Date(convo.data.window_expires_at).getTime() <= Date.now()) {
       return reply.code(409).send({ error: { code: 'WINDOW_CLOSED', message: 'The buyer last messaged over 24 hours ago, so WhatsApp blocks replies until they message again. Call them instead.' } });
     }
+    if (website && !(await canRead(db, mid, convo.data.site))) {
+      return reply.code(409).send({ error: { code: 'WEBSITE_OFF', message: 'The chat on that website is off, so the customer would not see your reply. Turn it on in Settings, or call them.' } });
+    }
     const num = convo.data?.whatsapp_number_id ? await db.from('whatsapp_numbers').select('phone_number_id').eq('id', convo.data.whatsapp_number_id).single() : { data: null };
     const phoneNumberId = website ? 'website' : num.data?.phone_number_id ?? (await db.from('whatsapp_numbers').select('phone_number_id').eq('merchant_id', mid).limit(1).maybeSingle()).data?.phone_number_id;
     if (!waId || !phoneNumberId) return reply.code(400).send({ error: { code: 'NO_CHANNEL', message: 'cannot reach customer' } });
     const sent = await sendText(phoneNumberId, waId, text);
-    await db.from('messages').insert({ conversation_id: id, merchant_id: mid, direction: 'outbound', sender: 'agent', type: 'text', body: text, wa_message_id: sent.waMessageId, status: sent.waMessageId ? 'sent' : 'queued' });
+    const saved = await db.from('messages').insert({ conversation_id: id, merchant_id: mid, direction: 'outbound', sender: 'agent', type: 'text', body: text, wa_message_id: sent.waMessageId, status: sent.waMessageId ? 'sent' : 'queued' });
+    if (saved.error && website) return reply.code(500).send({ error: { code: 'DB', message: 'Your reply was not saved, so the customer did not get it. Send it again.' } });
     await db.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', id);
     return reply.send({ ok: true, delivered: !!sent.waMessageId });
   });

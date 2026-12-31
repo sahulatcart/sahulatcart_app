@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { isPakistaniMobile, phoneDigits, samePhone } from '../lib/phone';
-import { countOf, tooMany } from '../lib/too-many';
+import { tooMany } from '../lib/too-many';
 
 /**
  * A website visitor asks about an order that is not of this chat: placed on WhatsApp, or on another phone. They
@@ -11,24 +11,28 @@ export type Why = 'status' | 'cancel' | 'change';
 export interface Lookup { why: Why; /** Their first message, for the owner. */ said: string; number?: string | null; phone?: string | null; at: string }
 export interface FoundOrder { id: string; order_number: string; status: string; payment_status: string | null; eta_text: string | null }
 
-const PHONE_RE = /(?<!\d)(?:(?:\+|00)?92[\s-]?|0)?3\d{2}[\s-]?\d{3}[\s-]?\d{4}(?!\d)/;
-const NAMED_RE = /\b(?:sc|sk)[\s-]*(\d{1,9})\b/i;
-const BARE_RE = /(?<!\d)#?(\d{3,6})(?!\d)/;
-const FILLERS = /\b(hai|he|h|ye|yeh|ji|jee|aur|ok)\b/gi;
-const PRICE_WORDS = /\b(rs|rupees?|rupay|price|kitn\w*|discount|mein\s+(de|do|den|dein|dena))\b/i;
+const PHONE_RE = /(?<!\d)(?:(?:\+|00)?92[\s.-]?|0)?3(?:[\s.-]?\d){9}(?!\d)/;
+/** A mobile number with a digit missing or too many: not one, but not an order number either. */
+const PHONE_LIKE_RE = /(?<!\d)(?:\+?92|0)(?:[\s.-]?\d){5,}/g;
+const NAMED_RE = /\b(?:sc|sk)[\s-]*(\d{1,9})\b|\border\s*(?:number|no\.?|num|#)\s*:?\s*(\d{3,9})\b|#(\d{3,9})\b/i;
+const BARE_RE = /(?<!\d)([1-9]\d{2,5})(?!\d)/;
+/** What people write around an order number. Any other word, and a number without its "SC-" may be a price or a quantity. */
+const AROUND = /\b(hai|he|h|ye|yeh|ji|jee|aur|ok|sorry|order|number|no|num|mera|meri|mere|wala|ka|ki|ke|status|kahan|kidhar|kab|tak|aayega|main|mein|ne|kal|kiya|tha|mobile|phone)\b/gi;
 
 /**
- * The order number (digits only) and the mobile number in a message. A number without its "SC-" counts only when
- * this must be about an order we do not know (`asked`), and it stands alone or the message says "order" or "number": "polo 2500 ka hai?" does not.
+ * The order number (digits only) and the mobile number in a message. `named`: it was written as an order number
+ * ("SC-1042", "order number 1042", "#1042"). A number on its own counts only when this must be about an order we do not
+ * know (`asked`) and nothing else is said: "polo 2500 ka hai?" and "150 polo ka order dena hai" name no order.
  */
-export function orderDetails(text: string, asked: boolean): { number: string | null; phone: string | null } {
+export function orderDetails(text: string, asked: boolean): { number: string | null; named: boolean; phone: string | null } {
   const hit = PHONE_RE.exec(text)?.[0] ?? null;
-  const digits = phoneDigits(hit?.trim().startsWith('3') ? `0${hit.trim()}` : hit);
+  const digits = phoneDigits(hit?.startsWith('3') ? `0${hit}` : hit);
   const phone = isPakistaniMobile(digits) ? digits : null;
-  const rest = phone ? text.replace(hit!, ' ') : text;
-  const meant = /\b(order|number|no)\b/i.test(rest) ? !PRICE_WORDS.test(rest) : !/\p{L}/u.test(rest.replace(FILLERS, ''));
-  const bare = asked && meant ? BARE_RE.exec(rest)?.[1] : null;
-  return { number: NAMED_RE.exec(rest)?.[1] ?? bare ?? null, phone };
+  const rest = (phone ? text.replace(hit!, ' ') : text).replace(PHONE_LIKE_RE, ' ');
+  const named = NAMED_RE.exec(rest);
+  if (named) return { number: named[1] ?? named[2] ?? named[3] ?? null, named: true, phone };
+  const bare = asked && !/\p{L}/u.test(rest.replace(AROUND, '')) ? BARE_RE.exec(rest)?.[1] ?? null : null;
+  return { number: bare, named: false, phone };
 }
 
 /** Is this the order with that number? "1042" is SC-1042, and SK-1042 for one from before December 2026. */
@@ -42,14 +46,13 @@ const phoneKey = (merchantId: string, phone: string) => `lookup:${merchantId}:${
 /** The order, 'none' when the two do not belong together (which of them is wrong is never said), or 'stop' after too many tries. */
 export async function findOrder(db: SupabaseClient, at: { merchantId: string; conversationId: string }, number: string, phone: string): Promise<FoundOrder | 'none' | 'stop'> {
   const key = phoneKey(at.merchantId, phone);
-  if (countOf(key) >= TRIES_PER_PHONE) return 'stop';
+  if (tooMany(key, TRIES_PER_PHONE, DAY)) return 'stop'; // counted before looking, so that a burst of chats cannot get past it
   const { data, error } = await db.from('orders').select('id, order_number, status, payment_status, eta_text, delivery_phone, customers(wa_id)')
     .eq('merchant_id', at.merchantId).in('order_number', [`SC-${number}`, `SK-${number}`]).limit(1).maybeSingle();
   if (error) throw new Error(`order lookup failed: ${error.message}`);
   const o = data as (FoundOrder & { delivery_phone: string | null; customers: { wa_id: string } | { wa_id: string }[] | null }) | null;
   const buyer = Array.isArray(o?.customers) ? o?.customers[0] : o?.customers;
   if (o && (samePhone(o.delivery_phone, phone) || samePhone(buyer?.wa_id, phone))) return { id: o.id, order_number: o.order_number, status: o.status, payment_status: o.payment_status, eta_text: o.eta_text };
-  tooMany(key, TRIES_PER_PHONE, DAY);
   return tooMany(`lookup:${at.conversationId}`, TRIES_PER_CHAT - 1, DAY) ? 'stop' : 'none';
 }
 

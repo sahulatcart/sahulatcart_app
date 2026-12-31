@@ -105,7 +105,7 @@ function PasteGuide({ line, site }: { line: string; site: string }) {
         </div>
       )}
       <div className="strong mt-2">3. See it on your website</div>
-      <div className="help">Open <a className="link" href={`https://${site}`} target="_blank" rel="noreferrer">{site}</a> and look for the chat icon in the bottom corner. Then come back here: it says “Working” above. You paste the line only once; the switch turns the bot on and off.</div>
+      <div className="help">Open <a className="link" href={`https://${site}`} target="_blank" rel="noreferrer">{site}</a> and look for the chat icon in the bottom corner. Then come back here: it says “Working” above. You paste the line only once; the switch turns the bot on and off. Is there already a WhatsApp button in that corner? Write <span className="mono">{'data-side="left"'}</span> in the line, before <span className="mono">async</span>, and the chat goes to the left.</div>
     </div>
   );
 }
@@ -113,7 +113,7 @@ function PasteGuide({ line, site }: { line: string; site: string }) {
 interface Site { host: string; seenAt: string | null }
 interface Messages { used: number; limit: number; extra: number }
 const count = (x: number) => x.toLocaleString('en-PK');
-interface Mine { messages: Messages; advanceAbove: number | null; hasBank: boolean; shopId: string; name: string; open: boolean; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null })[]; maxSites: number }
+interface Mine { messages: Messages; advanceAbove: number | null; shopId: string; name: string; open: boolean; plan: string; unpaid: boolean; enabled: boolean; sites: (Site & { name: string | null })[]; maxSites: number }
 
 /** "Working" once a page there has loaded the chat box. A week of silence may mean the line is gone, so the date is shown instead. */
 function Seen({ at }: { at: string | null }) {
@@ -153,7 +153,7 @@ function WebsitePayment({ saved, hasBank, codOn, onSaved }: { saved: number | nu
   return (
     <div className="mt-2">
       <div className="strong">Payment on your website</div>
-      {!codOn && !hasBank && <div className="form-error" role="alert"><span>There is no way to pay: turn on cash on delivery or add a bank account below. Until then the bot hands website orders to you.</span></div>}
+      {!codOn && !hasBank && <div className="form-error" role="alert"><span>There is no way to pay: turn on cash on delivery in <Link className="link" href="/onboarding?step=payment">Setup</Link>, or add a bank account below. Until then the bot hands website orders to you.</span></div>}
       {!hasBank ? <div className="help">Cash on delivery only. Add a bank account below, and customers can also pay in advance.</div> : (
         <>
           <div className="help">{codOn ? 'Customers choose cash on delivery or bank transfer.' : 'Bank transfer only.'} For a bank transfer the bot gives your account and asks for a screenshot. Check your account before you verify it: a screenshot can be faked.</div>
@@ -171,26 +171,28 @@ function WebsitePayment({ saved, hasBank, codOn, onSaved }: { saved: number | nu
 }
 
 /** The merchant's row in Settings → Bot. */
-export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean }) {
+export function WebsiteBotRow({ botOn, codOn, hasBank }: { botOn: boolean; codOn: boolean; hasBank: boolean }) {
   const toast = useToast();
   const siteUrl = useSiteUrl();
   const [b, setB] = useState<Mine | null>(null);
   const [site, setSite] = useState('');
   const [justOn, setJustOn] = useState(false); // the address box takes the cursor only when the merchant has just switched it on
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
   const saving = useRef(false);
 
   // Read again when the merchant comes back from their own website: it may have been seen for the first time.
   useEffect(() => {
     const load = () => apiJson<Mine>('/api/v1/admin/website-bot').then((x) => { if (!saving.current) setB(x); });
-    load().catch((e) => toast((e as Error).message, 'error'));
+    load().catch(() => setFailed(true));
     const back = () => { if (document.visibilityState === 'visible') load().catch(() => undefined); };
     document.addEventListener('visibilitychange', back);
     return () => document.removeEventListener('visibilitychange', back);
-  }, [toast]);
+  }, []);
 
   /** The page changes at once; if the server says no, it changes back. */
-  async function save(now: Mine, enabled: boolean, hosts: string[], ok: string, undo?: () => void): Promise<boolean> {
+  async function save(now: Mine, enabled: boolean, hosts: string[], ok: string): Promise<boolean> {
     setB({ ...now, enabled, sites: now.sites.filter((s) => hosts.includes(s.host)) });
     setBusy(true);
     saving.current = true;
@@ -199,7 +201,7 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
     setBusy(false);
     if (!r?.ok) { setB(now); toast(r ? await apiError(r) : 'No connection. Try again.', 'error'); return false; }
     setB((await r.json()) as Mine);
-    toast(ok, 'success', undo && { label: 'Undo', onClick: undo });
+    toast(ok, 'success');
     return true;
   }
 
@@ -210,6 +212,7 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
     toast('Name saved', 'success');
   }
 
+  if (!b && failed) return <div className="w-full"><div className="strong">Website bot</div><div className="hint">Could not be loaded. Reload the page to try again.</div></div>;
   if (!b) return <div className="skeleton w-full" style={{ height: 44 }} />;
 
   if (!b.open) {
@@ -232,7 +235,7 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
   const line = `<script src="${siteUrl}/widget.js" data-shop="${b.shopId}" async></script>`;
   const todo = b.sites.find((s) => !s.seenAt)?.host;
   const add = async () => { if (await save(b, true, [...hosts, site.trim()], 'Website added')) setSite(''); };
-  const remove = (host: string) => save(b, true, hosts.filter((h) => h !== host), `The bot no longer answers on ${host}`, () => void save({ ...b, sites: b.sites.filter((s) => s.host !== host) }, true, hosts, `${host} is back`));
+  const remove = (host: string) => { setRemoving(null); void save(b, true, hosts.filter((h) => h !== host), `The bot no longer answers on ${host}`); };
   return (
     <div className="w-full">
       <div className="setting-row">
@@ -252,7 +255,7 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
               {b.sites.map((s) => (
                 <li key={s.host}>
                   <div className="site-head"><a className="link" href={`https://${s.host}`} target="_blank" rel="noreferrer">{s.host}</a> <Seen at={s.seenAt} /></div>
-                  <button type="button" className="btn subtle icon-btn sm" disabled={busy} onClick={() => void remove(s.host)} aria-label={`Remove ${s.host}`}><Trash2 aria-hidden /></button>
+                  <button type="button" className="btn subtle icon-btn sm" disabled={busy} onClick={() => setRemoving(s.host)} aria-label={`Remove ${s.host}`}><Trash2 aria-hidden /></button>
                   <div className="site-more">
                     <SiteName host={s.host} saved={s.name ?? ''} shopName={b.name} onSave={(name) => rename(s.host, name)} />
                     <Link className="link" href={`/catalog?site=${s.host}`}>Choose products<span className="sr-only"> for {s.host}</span></Link>
@@ -272,10 +275,13 @@ export function WebsiteBotRow({ botOn, codOn }: { botOn: boolean; codOn: boolean
           {todo
             ? <PasteGuide key={todo} line={line} site={todo} />
             : hosts[0] && <details className="mt-2"><summary className="link">Show my line and the steps again</summary><PasteGuide line={line} site={hosts[0]} /></details>}
-          <WebsitePayment saved={b.advanceAbove} hasBank={b.hasBank} codOn={codOn} onSaved={(advanceAbove) => setB((x) => x && { ...x, advanceAbove })} />
+          <WebsitePayment saved={b.advanceAbove} hasBank={hasBank} codOn={codOn} onSaved={(advanceAbove) => setB((x) => x && { ...x, advanceAbove })} />
           <div className="help mt-2">{b.sites.length ? <>“Try it” opens a test page.</> : <>Want to try the bot first? <TestLink shopId={b.shopId} />.</>} An order you place there is a real one in your shop.</div>
         </div>
       )}
+      <ConfirmDialog open={!!removing} onClose={() => setRemoving(null)} onConfirm={() => remove(removing!)} danger title={`Take ${removing} off the list?`} confirmLabel="Remove website">
+        <p className="m0">The chat disappears from {removing} at once. Its chats and orders stay in your inbox and orders. If you add it again later, set its name again.</p>
+      </ConfirmDialog>
     </div>
   );
 }
@@ -430,10 +436,10 @@ export function WebsiteBotShops() {
 
   async function setAll(on: boolean) {
     setSaving(true);
-    const r = await api('/api/v1/platform/website-bot', { method: 'PUT', body: JSON.stringify({ on }) });
+    const r = await api('/api/v1/platform/website-bot', { method: 'PUT', body: JSON.stringify({ on }) }).catch(() => null);
     setSaving(false);
     setAsking(false);
-    if (!r.ok) return toast(await apiError(r), 'error');
+    if (!r?.ok) return toast(r ? await apiError(r) : 'No connection. Try again.', 'error');
     setB((x) => x && { ...x, on });
     toast(on ? 'The website bot works again for the shops you opened' : 'The website bot is stopped for every shop', 'success');
   }

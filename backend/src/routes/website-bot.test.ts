@@ -41,7 +41,7 @@ const settings = (id: string) => db.rows('merchants').find((m) => m.id === id)!.
 
 describe('the merchant’s button', () => {
   it('is locked until the founders open the shop, and the server refuses it too', async () => {
-    expect(await mine()).toEqual({ open: false, shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, advanceAbove: null, hasBank: false, sites: [], messages: { used: 0, limit: 3000, extra: 0 }, maxSites: 3 });
+    expect(await mine()).toEqual({ open: false, shopId: ALI, name: 'Ali Garments', plan: 'pilot', unpaid: false, enabled: false, advanceAbove: null, sites: [], messages: { used: 0, limit: 3000, extra: 0 }, maxSites: 3 });
     const r = await turnOn('owner');
     expect([r.statusCode, r.json().error]).toEqual([403, { code: 'website_bot_locked', message: 'Upgrade to Pro to use the bot on your website' }]);
     // Being on Pro does not open it either: only the founders do.
@@ -178,6 +178,7 @@ describe('the Website page', () => {
     order(chat({ site: 'shoes.pk' }), 'SC-2', { total: 300000, placed_at: ago(0.5) });
     order(chat({ site: 'shoes.pk' }), 'SC-3', { status: 'cancelled', placed_at: ago(2) });
     chat({ status: 'human_takeover', current_state: 'handoff' });
+    db.add('messages', { merchant_id: ALI, conversation_id: db.rows('conversations')[0]!.id, sender: 'agent', body: 'main malik hoon', created_at: ago(1) }); // answered and handed back: not the bot alone
     chat({ current_state: 'greeting', site: null }); // our test page, and nobody asked about buying
     chat({ current_state: 'browsing', last_message_at: ago(30), window_expires_at: ago(6) });
     order(chat({ channel: 'whatsapp', site: null }), 'SC-4', { total: 777700 });
@@ -186,7 +187,7 @@ describe('the Website page', () => {
     const r = (await report()).json();
     expect(r).toMatchObject({
       days: 30, totalOrders: 3, salesRevenue: 400000,
-      visitors: { all: 6, byBot: 5 },
+      visitors: { all: 6, byBot: 4 },
       chats: { closed: 2, quiet: 1, lost: 2, open: 0, lostWhy: { handedOver: 1, cancelled: 1 } },
       messages: { used: 0, limit: 3000, extra: 0 },
       topProducts: [{ name: 'Polo', units: 4, revenue: 400000 }],
@@ -199,6 +200,16 @@ describe('the Website page', () => {
     expect(r.orders.map((o: { number: string }) => o.number)).toEqual(['SC-2', 'SC-1', 'SC-3']);
     expect(r.orders[0]).toMatchObject({ items: 'Polo x2', name: 'Ahmed', phone: '923017654321', host: 'shoes.pk', total: 300000 });
     expect(JSON.stringify(r)).not.toMatch(/7777|8888/);
+  });
+
+  it('the inbox has a list for each channel, so that visitors do not push the WhatsApp buyers off it', async () => {
+    chat({ channel: 'whatsapp', site: null, unread_count: 2, last_message_at: ago(400) });
+    for (let i = 0; i < 60; i++) chat({ unread_count: i === 0 ? 1 : 0 });
+    const list = async (q: string) => (await call('owner', 'GET', `/admin/conversations${q}`)).json();
+    const [all, whatsapp, website] = [await list(''), await list('?channel=whatsapp'), await list('?channel=website')];
+    expect([all.conversations.length, whatsapp.conversations.length, website.conversations.length]).toEqual([50, 1, 50]);
+    expect(whatsapp.unread).toEqual({ whatsapp: 1, website: 1 });
+    expect(website.conversations.every((c: { channel: string }) => c.channel === 'website')).toBe(true);
   });
 
   it('is there for the whole shop once it is open, and in the menu only then', async () => {
@@ -241,6 +252,22 @@ describe('buying extra messages', () => {
     expect((await mine()).messages.extra).toBe(1000);
     expect(db.rows('subscriptions')[0]).toMatchObject({ plan: 'pro', status: 'active', current_period_end: '2027-01-20T00:00:00Z' });
     expect((await call('owner', 'GET', '/admin/billing')).json().website).toEqual({ used: 0, limit: 3000, extra: 1000, pack: { messages: 1000, pricePaisa: 40000 } });
+  });
+
+  it('a failed read never takes a pack for the plan’s invoice', async () => {
+    await buy();
+    const from = db.client.from.bind(db.client);
+    let first = true;
+    const spy = vi.spyOn(db.client, 'from').mockImplementation(((t: string) => {
+      if (t !== 'invoices' || !first) return from(t);
+      first = false;
+      const broken = { select: () => broken, eq: () => broken, maybeSingle: async () => ({ data: null, error: { message: 'timeout' } }) };
+      return broken;
+    }) as never);
+    expect((await post('founder', `/platform/invoices/${invoices()[0]!.id}/paid`)).statusCode).toBe(500);
+    spy.mockRestore();
+    expect(invoices()[0]!.status).toBe('due');
+    expect(db.rows('subscriptions')[0]!.current_period_end).toBe('2027-01-20T00:00:00Z');
   });
 
   it('left unpaid, it never stops the shop', async () => {

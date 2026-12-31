@@ -117,7 +117,7 @@ export default function Catalog() {
           {sold.hosts.map((h) => <button key={h} type="button" className="chip" aria-pressed={site === h} onClick={() => setView(h)}>{h}</button>)}
         </div>
       )}
-      {site && products?.length ? <SiteProducts key={site} host={site} products={products} sold={sold} /> : <div className="card">
+      {site && products?.length ? <SiteProducts key={site} host={site} products={products.filter((p) => p.is_active)} sold={sold} /> : <div className="card">
         {products && products.length === 0 ? (
           <EmptyState icon={Package} title="No products yet" hint={META_SYNC ? 'Add one above, import a CSV (Shopify exports work too), or sync from your Meta catalog.' : 'Add one above, or import a CSV (Shopify exports work too).'} />
         ) : (

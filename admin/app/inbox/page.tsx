@@ -12,23 +12,43 @@ interface Convo { id: string; status: string; current_state: string; last_messag
 interface Msg { direction: string; sender: string; body: string; status: string; created_at: string }
 interface Detail { conversation: { id: string; status: string; window_expires_at: string | null; channel?: string; site?: string | null; customers: Customer | null }; messages: Msg[] }
 
+/** WhatsApp and website chats are two lists: a busy website would push the WhatsApp buyers off one. Tabs only for a shop with the website bot. */
+type Channel = 'whatsapp' | 'website';
+const CHANNELS: { id: Channel; label: string }[] = [{ id: 'whatsapp', label: 'WhatsApp' }, { id: 'website', label: 'Website' }];
 const initials = (s: string) => (s || '?').trim().slice(0, 1).toUpperCase();
 
 export default function Inbox() {
   const toast = useToast();
   const [convos, setConvos] = useState<Convo[] | null>(null);
+  const [channel, setChannel] = useState<Channel>('whatsapp');
+  const [tabs, setTabs] = useState(false);
+  const [waiting, setWaiting] = useState<Record<Channel, number>>({ whatsapp: 0, website: 0 });
   const [sel, setSel] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const msgRef = useRef<HTMLDivElement>(null);
 
-  const loadConvos = useCallback(() => { apiJson<{ conversations: Convo[] }>('/api/v1/admin/conversations').then((r) => setConvos(r.conversations)).catch(() => {}); }, []);
+  const wanted = useRef<Channel>(channel);
+  wanted.current = channel;
+  const loadConvos = useCallback(() => {
+    apiJson<{ conversations: Convo[]; unread?: Record<Channel, number> }>(`/api/v1/admin/conversations?channel=${channel}`).then((r) => {
+      if (wanted.current !== channel) return; // the answer for the other tab, late
+      setConvos(r.conversations);
+      if (r.unread) setWaiting(r.unread);
+    }).catch(() => {});
+  }, [channel]);
+  useEffect(() => { apiJson<{ websiteBot?: boolean }>('/api/v1/admin/me').then((r) => setTabs(r.websiteBot === true)).catch(() => {}); }, []);
+  const pick = (c: Channel) => { if (c === channel) return; setChannel(c); setConvos(null); setSel(null); setDetail(null); };
   const loadDetail = useCallback((id: string) => { apiJson<Detail>(`/api/v1/admin/conversations/${id}`).then(setDetail).catch(() => {}); }, []);
   useEffect(() => { loadConvos(); const t = setInterval(loadConvos, 5000); return () => clearInterval(t); }, [loadConvos]);
   // A link from the dashboard queue opens its chat. Read once on mount; useSearchParams would need a Suspense boundary.
   useEffect(() => { const c = new URLSearchParams(window.location.search).get('c'); if (c) { setDetail(null); setSel(c); } }, []);
   useEffect(() => { if (!sel) return; loadDetail(sel); const t = setInterval(() => loadDetail(sel), 4000); return () => clearInterval(t); }, [sel, loadDetail]);
+  // A chat opened by a link may be of the other list. A shop whose website bot was closed keeps its old website chats: they show their tab too.
+  const of = detail?.conversation.channel;
+  useEffect(() => { if (of === 'website') { setTabs(true); setChannel('website'); } }, [of]);
+  useEffect(() => { if (waiting.website > 0) setTabs(true); }, [waiting.website]);
   // Scroll the messages container itself (NOT scrollIntoView, which would scroll the whole page).
   useEffect(() => { if (msgRef.current) msgRef.current.scrollTop = msgRef.current.scrollHeight; }, [detail?.messages.length, sel]);
 
@@ -71,6 +91,15 @@ export default function Inbox() {
   return (
     <AppShell>
       <PageHead title="Inbox" sub="Every chat with your customers. Take over any of them — the bot pauses while you reply." />
+      {tabs && (
+        <div className="row gap-1 mb-2" role="group" aria-label="Which chats">
+          {CHANNELS.map((c) => (
+            <button key={c.id} type="button" className="chip" aria-pressed={channel === c.id} onClick={() => pick(c.id)}>
+              {c.id === 'website' ? <Globe aria-hidden /> : <MessagesSquare aria-hidden />} {c.label}{waiting[c.id] > 0 && <span className="n" aria-label={`${waiting[c.id]} waiting`}>{waiting[c.id]}</span>}
+            </button>
+          ))}
+        </div>
+      )}
       <div className={`card inbox ${sel ? 'has-sel' : ''}`}>
         {/* Conversation list */}
         <div className="convo-list" role="list" aria-label="Conversations">
@@ -96,7 +125,7 @@ export default function Inbox() {
               </button>
             );
           })}
-          {convos && convos.length === 0 && <EmptyState icon={MessagesSquare} title="No chats yet" hint="Conversations appear here when customers message your WhatsApp number." />}
+          {convos && convos.length === 0 && <EmptyState icon={MessagesSquare} title="No chats yet" hint={channel === 'website' ? 'Chats appear here when visitors write on your website.' : 'Conversations appear here when customers message your WhatsApp number.'} />}
           {!convos && [0, 1, 2, 3].map((i) => <div key={i} style={{ padding: '14px 16px' }}><div className="skeleton" style={{ height: 36 }} /></div>)}
         </div>
 

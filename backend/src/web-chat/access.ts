@@ -72,6 +72,12 @@ export function markSeen(db: SupabaseClient, merchantId: string, host: string): 
     .then(({ error }) => { if (error) logger.warn({ err: error.message, merchantId }, 'website last_seen_at not saved'); });
 }
 
+/** Can the visitor of this chat read what is written to them? Not when the chat is off for the shop, or their website was taken off the list. */
+export async function canRead(db: SupabaseClient, merchantId: string, site: string | null): Promise<boolean> {
+  const shop = await openShop(db, merchantId);
+  return !!shop && (site === null || shop.sites.some((s) => s.host === site));
+}
+
 /** The shop, or null when its website chat is off. Throws when the database did not answer: that is not "off". */
 export async function openShop(db: SupabaseClient, id: string): Promise<Shop | null> {
   const kept = shops.get(id);

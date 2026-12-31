@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { BotState } from '@app/shared';
+import { serialize } from '../lib/keyed-queue';
 import { logger } from '../lib/logger';
 import { decide } from '../negotiation';
 import type { NegotiationDefaults, ProductPricing } from '../negotiation/types';
@@ -12,6 +13,7 @@ import { productImageUrl } from '../lib/images';
 import { loadConfig } from '../config';
 import { downloadWhatsAppMedia } from '../whatsapp/media';
 import { recordPaymentProof } from './payment-service';
+import { etaLine } from './order-stages';
 import { askLine, findOrder, isNumber, NO_NUMBER_RE, orderDetails, type FoundOrder, type Lookup, type Why } from './order-lookup';
 import { signedSlipUrl } from './slip';
 import type { NormalizedMessage } from '../whatsapp/types';
@@ -611,11 +613,14 @@ async function runTurn(db: SupabaseClient, ctx: OrchestratorCtx, message: Normal
   if (t.context.upsell === true && isPlainNo(text)) return say(t, ADDON_DECLINED, 'completed', {});
 
   // The bot asked for an order's number and the mobile number on it: they are read here, never by the model.
-  const l = pending || isBuilding(t) ? null : lookupOf(t);
+  const l = lookupOf(t);
   if (l) {
     const given = orderDetails(text, true);
-    if (given.number || given.phone) return lookUp(t, { ...l, number: given.number ?? l.number, phone: given.phone ?? l.phone });
-    if (NO_NUMBER_RE.test(text)) return handoff(t, `A website visitor asks about an order (${l.why}) but does not have its number.${l.phone ? ` Their mobile number: ${l.phone}.` : ''} They wrote: "${l.said}"`, OWNER_HERE);
+    const busy = !!pending || isBuilding(t); // then a mobile number alone is the one for the delivery
+    if (busy ? given.named && given.phone : given.number || given.phone) {
+      return lookUp(t, { ...l, number: given.named || !l.number ? given.number ?? l.number : l.number, phone: given.phone ?? l.phone });
+    }
+    if (!busy && NO_NUMBER_RE.test(text)) return handoff(t, `A website visitor asks about an order (${l.why}) but does not have its number.${l.phone ? ` Their mobile number: ${l.phone}.` : ''} They wrote: "${l.said}"`, OWNER_HERE);
   }
 
   // P8.3: "status" / "mera order kahan hai" as the whole message never needs the model.
@@ -879,10 +884,12 @@ function vetted(t: Turn, reply: string): string {
 
 // ── Sending and saving ───────────────────────────────────────────────────────
 async function record(t: { db: SupabaseClient; ctx: OrchestratorCtx }, type: string, body: string, { waMessageId, raw }: SendResult): Promise<void> {
-  await t.db.from('messages').insert({
+  const { error } = await t.db.from('messages').insert({
     conversation_id: t.ctx.conversationId, merchant_id: t.ctx.merchantId, direction: 'outbound', sender: 'bot',
     type, body, wa_message_id: waMessageId, status: waMessageId ? 'sent' : 'queued', ...(raw ? { raw } : {}),
   });
+  // On a website the saved row IS the message. Without it the visitor got nothing: the turn fails, and the chat box offers to send again.
+  if (error && isWebVisitor(t.ctx.customerWaId)) throw new Error(`website reply not saved: ${error.message}`);
 }
 
 /** One text to the buyer; the chat's state is left as it is. */
@@ -995,7 +1002,7 @@ async function readBack(t: Turn, orderId: string, method: PaymentMethodKind | nu
     `Total: Rs ${rupees(order.total)}`,
     chosen ? `Payment: ${METHOD_LABEL[chosen]}` : null,
     `Address: ${[order.delivery_name, order.delivery_address, order.delivery_area, order.delivery_city].filter(Boolean).join(', ')}`,
-    t.cc.website ? `Mobile: ${deliveryOf(t.context).phone?.replace(/^92(\d{3})/, '0$1 ')}` : null,
+    t.cc.website ? `Mobile: ${order.delivery_phone?.replace(/^92(\d{3})/, '0$1 ')}` : null,
   ].filter(Boolean).join('\n');
   const pending: Pending = { kind: 'place', orderId, total: order.total, method: chosen, at: now() };
   const context = { ...t.context, pendingOrderId: orderId, confirm: pending };
@@ -1018,9 +1025,9 @@ const advanceLine = (above: number): string => `${above > 0 ? `Rs ${rupees(above
  * this many website orders on their way at a time; the next one is the merchant's to decide.
  */
 const MAX_OPEN_WEBSITE_ORDERS = 3;
-async function tooManyOpen(t: Turn, o: OrderLite): Promise<boolean> {
-  if (!t.cc.website || !o.delivery_phone) return false;
-  const open = await t.db.from('orders').select('conversation_id').eq('merchant_id', t.ctx.merchantId).eq('delivery_phone', o.delivery_phone).in('status', [...OPEN_PLACED, 'dispatched']).limit(50);
+async function tooManyOpen(t: Turn, phone: string | null | undefined): Promise<boolean> {
+  if (!t.cc.website || !phone) return false;
+  const open = await t.db.from('orders').select('conversation_id').eq('merchant_id', t.ctx.merchantId).eq('delivery_phone', phone).in('status', ON_ITS_WAY).limit(50);
   if (open.error) throw new Error(`open orders of a number not read: ${open.error.message}`); // never guess: the visitor sends again
   const chats = open.data.map((r) => r.conversation_id as string);
   if (chats.length < MAX_OPEN_WEBSITE_ORDERS) return false;
@@ -1092,11 +1099,16 @@ async function confirmPending(t: Turn, p: Pending, picked?: PaymentMethodKind): 
   // What is placed must be what was read back: the same draft, at the same total.
   const o = t.pendingOrder;
   if (!o || o.id !== p.orderId || o.status !== 'draft' || o.total !== p.total) return readBack(t, p.orderId, method);
-  if (await tooManyOpen(t, o)) {
+  const place = async (): Promise<void> => {
+    if (!(await tooManyOpen(t, o.delivery_phone))) return placeOrder(t, o, method);
     return handoff(t, `The mobile number ${o.delivery_phone} already has ${MAX_OPEN_WEBSITE_ORDERS} website orders that are not delivered yet, so the bot did not place another one (total Rs ${rupees(o.total)}). Call them, and take the order by hand if it is real.`,
       `Is number par pehle se ${MAX_OPEN_WEBSITE_ORDERS} order chal rahe hain, is liye ye order malik khud confirm karenge. Woh jaldi aap se rabta karenge.`);
-  }
+  };
+  // Two browsers with the same number that confirm at the same moment: one after the other, or both would pass the limit.
+  return t.cc.website ? serialize(`orders:${t.ctx.merchantId}:${o.delivery_phone}`, place) : place();
+}
 
+async function placeOrder(t: Turn, o: OrderLite, method: PaymentMethodKind): Promise<void> {
   const after = without(t.context, ['confirm', 'payPref']);
   if (method === 'cod') {
     const res = await confirmCodOrder(t.db, { merchantId: t.ctx.merchantId }, o.id, t.cc.businessName);
@@ -1178,9 +1190,9 @@ async function doSwitch(t: Turn, p: Extract<Pending, { kind: 'switch_cod' }>): P
 
 /** A cancel request: find what it can mean, and ask. A misread costs the buyer one "nahi". */
 async function cancelRequest(t: Turn): Promise<void> {
+  if (await elsewhere(t, 'cancel')) return;
   // The order being built, not placed yet.
   if (t.cart.length || t.pendingOrder?.status === 'draft' || UNPLACED_STEPS.includes(t.state)) return askCancel(t, null, null);
-  if (await elsewhere(t, 'cancel')) return;
   const placed = [t.pendingOrder, t.lastOrder].find((o) => o && o.order_number && !['cancelled', 'returned', 'delivered'].includes(o.status));
   if (placed && CUSTOMER_CANCELLABLE.includes(placed.status)) return askCancel(t, placed.id, placed.order_number);
   if (placed) return handoff(t, `The customer wants to cancel order ${placed.order_number}, which is already ${STATUS_EN[placed.status] ?? placed.status}: "${clip(t.text)}"`);
@@ -1195,10 +1207,22 @@ const OWNER_HERE = 'Malik ko bata diya hai, woh yahin aap ko jawab denge.';
 
 /** True when the question was about an order from somewhere else, and has been dealt with. */
 async function elsewhere(t: Turn, why: Why): Promise<boolean> {
-  if (!t.cc.website || isBuilding(t)) return false;
-  const given = orderDetails(t.text, !t.lastOrder && !t.known); // "mera 2500 wala order" is about the one we know
-  if (t.lastOrder && (!given.number || isNumber(t.lastOrder.order_number, given.number))) return false; // the one placed in this chat
-  if (t.known && (!given.number || isNumber(t.known.order_number, given.number))) await tellKnown(t, t.known, why, clip(t.text));
+  if (!t.cc.website) return false;
+  // An order that is finished is not the one somebody wants to cancel or change.
+  const mine = t.lastOrder && (why === 'status' || ON_ITS_WAY.includes(t.lastOrder.status)) ? t.lastOrder : null;
+  const given = orderDetails(t.text, !mine && !t.known); // "mera 2500 wala order" is about the one we know
+  const about = (orderNumber: string | null) => !given.number || isNumber(orderNumber, given.number);
+  if (isBuilding(t)) {
+    // The order being built is meant, unless another one is named. A mobile number alone is then the one for the delivery.
+    if (!given.named || about(t.lastOrder?.order_number ?? null)) return false;
+    if (!given.phone) {
+      await answerAndResume(t, `Order ${given.number} ke liye us ka order number aur mobile number ek hi message mein bhej dein.`);
+      return true;
+    }
+  } else if (mine && about(mine.order_number)) return false; // the one placed in this chat
+  // "Order SC-1001 cancel kar doon?" is over: the next "haan" must not cancel that one.
+  if (pendingOf(t.context)?.kind !== 'place') t.context = without(t.context, ['confirm']);
+  if (t.known && about(t.known.order_number)) await tellKnown(t, t.known, why, clip(t.text));
   else await lookUp(t, { why, said: clip(t.text), ...given, at: now() });
   return true;
 }
@@ -1206,12 +1230,24 @@ async function elsewhere(t: Turn, why: Why): Promise<boolean> {
 /** A support question alone does not make the visitor a buyer who left: a new chat stays new, so Analytics does not count it. */
 const supportState = (t: Turn): BotState => (t.state === 'completed' ? 'browsing' : t.state);
 
+/** The answer; in the middle of buying, also the step it interrupted, so that the "ok" that follows answers a line that names a price. */
+async function tell(t: Turn, line: string, asks = false): Promise<void> {
+  if (isBuilding(t) || t.state === 'negotiating') return asks && !isBuilding(t) ? say(t, join(line, resumeLine(t))) : answerAndResume(t, line);
+  await say(t, line, supportState(t));
+}
+
 async function lookUp(t: Turn, l: Lookup): Promise<void> {
-  if (!l.number || !l.phone) return say(t, askLine(l), supportState(t), { ...t.context, lookup: l });
+  if (!l.number || !l.phone) {
+    t.context = { ...t.context, lookup: l };
+    return tell(t, askLine(l), true);
+  }
   t.context = without(t.context, ['lookup']);
   const found = await findOrder(t.db, t.ctx, l.number, l.phone);
   if (found === 'stop') return handoff(t, `A website visitor asks about an order (${l.why}), but the order number and mobile number they gave do not belong together: ${l.number} and ${l.phone}. The bot told them nothing about any order. They wrote: "${l.said}"`, OWNER_HERE);
-  if (found === 'none') return say(t, 'Is order number aur mobile number ka koi order nahi mila. Dono dobara dekh kar bhej dein, ya "malik" likh dein.', supportState(t), { ...t.context, lookup: { why: l.why, said: l.said, at: now() } });
+  if (found === 'none') {
+    t.context = { ...t.context, lookup: { why: l.why, said: l.said, at: now() } };
+    return tell(t, 'Is order number aur mobile number ka koi order nahi mila. Dono dobara dekh kar bhej dein, ya "malik" likh dein.', true);
+  }
   t.context = { ...t.context, known: { id: found.id, at: now() } };
   return tellKnown(t, found, l.why, l.said);
 }
@@ -1221,8 +1257,8 @@ async function tellKnown(t: Turn, o: FoundOrder, why: Why, said: string): Promis
   if (why !== 'status') return handoff(t, `A website visitor wants to ${why} order ${o.order_number} (${STATUS_EN[o.status] ?? o.status}). It was not placed in this chat; they gave its number and mobile number. Call the customer before you do it. They wrote: "${said}"`, `Order ${o.order_number}: ${OWNER_HERE}`);
   const status = `Aapka order ${o.order_number} ${STATUS_UR[o.status] ?? o.status} hai.`;
   const more = o.status === 'awaiting_payment' ? (o.payment_status === 'claimed' ? 'Screenshot mil chuka hai, verify kar ke confirm karte hain.' : 'Payment ka screenshot usi chat mein bhej dein jahan order kiya tha.')
-    : o.status === 'dispatched' && o.eta_text?.trim() ? `Delivery ka andaza: ${o.eta_text.trim()}.` : null;
-  await say(t, [status, more].filter(Boolean).join(' '), supportState(t));
+    : o.status === 'dispatched' && o.eta_text?.trim() ? etaLine(o.eta_text) : null;
+  await tell(t, [status, more].filter(Boolean).join(' '));
 }
 
 /** Somebody who asks for a person, or has a problem, always reaches one, at once. On a website the bot also asks for what the owner will need. */
@@ -1330,7 +1366,7 @@ async function maybeUpsell(t: Turn, orderId: string): Promise<void> {
     db.from('products').select('id, name, price, stock, track_stock').eq('merchant_id', ctx.merchantId).eq('is_active', true),
     notSoldHere(db, ctx),
   ]);
-  if (!order.data) return;
+  if (!order.data || (await tooManyOpen(t, order.data.delivery_phone))) return; // never suggest what the bot would then refuse
   const exclude = new Set([...(items.data ?? []).map((i) => i.product_id as string), ...hidden]);
   const pick = pickUpsell((prods.data ?? []) as UpsellCandidate[], exclude);
   if (!pick) return;
@@ -1394,6 +1430,7 @@ async function paymentProof(t: Turn, o: OrderLite): Promise<void> {
 // ── What the model read, turned into what happens ────────────────────────────
 /** Orders a buyer's new address or change can still matter to: placed, not yet sent. */
 const OPEN_PLACED = ['confirmed', 'awaiting_payment', 'paid', 'preparing'];
+const ON_ITS_WAY = [...OPEN_PLACED, 'dispatched'];
 
 async function dispatch(t: Turn, read: TurnRead): Promise<void> {
   const { text } = t;
@@ -1416,8 +1453,10 @@ async function dispatch(t: Turn, read: TurnRead): Promise<void> {
   const unplaced = t.pendingOrder?.status === 'draft' && UNPLACED_STEPS.includes(t.state);
   if (pending) {
     // Naming another payment method is not a yes: the order is read back again with it.
-    if (pending.kind === 'place' && read.payment && read.payment !== pending.method) return readBack(t, pending.orderId, read.payment);
-    if (saidYes(read, text)) return confirmPending(t, pending);
+    // "Haan, number 0345… hai" on a website changes what was read back: it is built and read back again, below.
+    const corrected = t.cc.website && gaveDelivery && pending.kind === 'place';
+    if (pending.kind === 'place' && read.payment && read.payment !== pending.method && !corrected) return readBack(t, pending.orderId, read.payment);
+    if (saidYes(read, text) && !corrected) return confirmPending(t, pending);
     if (read.answer === 'no' && !read.orderRequest && !read.shop && !gaveDelivery) return declinePending(t, pending);
   } else if (unplaced && saidYes(read, text)) {
     return restate(t); // a yes with no read-back in front of it: read the order back, place nothing

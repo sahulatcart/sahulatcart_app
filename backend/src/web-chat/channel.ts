@@ -71,8 +71,8 @@ export async function readChat(db: SupabaseClient, conversationId: string, after
     if (m.direction === 'inbound') return { ...base, from: 'visitor', text: m.body ?? '', clientId: m.wa_message_id?.split(':').at(-1) };
     // The owner's own replies have no `web` part, and neither has a message older than 30 days (lib/retention.ts).
     const web: Kept = m.raw?.web ?? { text: m.body ?? '' };
-    // A receipt link lasts an hour, so it is made again each time the chat is read.
-    const slip = web.slip?.key ? await signedSlipUrl(db, web.slip.key) : null;
+    // Made again each time the chat is read; it lasts half a day because a page can stay open that long.
+    const slip = web.slip?.key ? await signedSlipUrl(db, web.slip.key, 12 * 3600) : null;
     return {
       ...base, from: 'shop', text: web.text,
       ...(web.image ? { image: viaPortal(web.image) } : {}),

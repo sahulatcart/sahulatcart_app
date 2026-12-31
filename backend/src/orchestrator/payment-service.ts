@@ -4,6 +4,7 @@ import { loadConfig } from '../config';
 import { logger } from '../lib/logger';
 import { notify } from '../lib/notify';
 import { sendDocument, sendTemplate, sendText, type SendResult } from '../whatsapp/client';
+import { canRead } from '../web-chat/access';
 import { isWebVisitor } from '../web-chat/channel';
 import { uploadScreenshot } from '../whatsapp/media';
 import { approvedTemplate, type TemplateKind } from '../whatsapp/templates';
@@ -67,13 +68,13 @@ export async function transition(db: SupabaseClient, a: Actor, orderId: string, 
 }
 
 /** The buyer's chat, its number and whether their 24-hour window is still open. */
-async function buyerChannel(db: SupabaseClient, order: OrderRow): Promise<{ waId?: string; phoneNumberId?: string; windowOpen: boolean }> {
+async function buyerChannel(db: SupabaseClient, order: OrderRow): Promise<{ waId?: string; phoneNumberId?: string; windowOpen: boolean; website?: true }> {
   const [cust, conv] = await Promise.all([
     db.from('customers').select('wa_id').eq('id', order.customer_id).single(),
     order.conversation_id ? db.from('conversations').select('whatsapp_number_id, window_expires_at').eq('id', order.conversation_id).single() : null,
   ]);
   const waId = cust.data?.wa_id as string | undefined;
-  if (waId && isWebVisitor(waId)) return { waId, phoneNumberId: 'website', windowOpen: true }; // it waits in the chat box
+  if (waId && isWebVisitor(waId)) return { waId, phoneNumberId: 'website', windowOpen: true, website: true }; // it waits in the chat box
   const numberQuery = db.from('whatsapp_numbers').select('phone_number_id');
   const num = conv?.data?.whatsapp_number_id
     ? await numberQuery.eq('id', conv.data.whatsapp_number_id).maybeSingle()
@@ -87,7 +88,7 @@ async function buyerChannel(db: SupabaseClient, order: OrderRow): Promise<{ waId
 
 async function recordOutbound(db: SupabaseClient, order: OrderRow, type: 'text' | 'document' | 'template', body: string, sent: SendResult, templateName?: string): Promise<void> {
   if (!order.conversation_id) return;
-  await db.from('messages').insert({
+  const { error } = await db.from('messages').insert({
     conversation_id: order.conversation_id,
     merchant_id: order.merchant_id,
     direction: 'outbound',
@@ -98,6 +99,22 @@ async function recordOutbound(db: SupabaseClient, order: OrderRow, type: 'text' 
     ...(sent.raw ? { raw: sent.raw } : {}), // a website chat reads the receipt from here (web-chat/channel.ts)
     status: 'sent',
     ...(templateName ? { template_name: templateName } : {}),
+  });
+  if (error) logger.error({ err: error.message, orderId: order.id }, 'message to the buyer not saved');
+}
+
+/** The message is in the chat, but the chat is off on that website: the merchant has to call. */
+async function tellIfUnread(db: SupabaseClient, order: OrderRow, text: string): Promise<void> {
+  const [chat, o] = await Promise.all([
+    db.from('conversations').select('site').eq('id', order.conversation_id!).maybeSingle(),
+    db.from('orders').select('delivery_phone').eq('id', order.id).maybeSingle(),
+  ]);
+  if (await canRead(db, order.merchant_id, (chat.data?.site as string | null) ?? null)) return;
+  await notify(db, order.merchant_id, {
+    type: 'system',
+    title: `Please call the buyer: order ${order.order_number ?? ''}`.trim(),
+    body: `The chat on your website is off, so they cannot see this. Call ${o.data?.delivery_phone ?? 'them'} and tell them: "${text}"`,
+    data: { orderId: order.id },
   });
 }
 
@@ -110,7 +127,7 @@ async function recordOutbound(db: SupabaseClient, order: OrderRow, type: 'text' 
  * text as its caption), not a second message.
  */
 export async function notifyBuyer(db: SupabaseClient, order: OrderRow, text: string, slipKey?: string | null, notice: TemplateKind = 'payment_update', fallback: 'notice' | 'none' = 'notice'): Promise<void> {
-  const { waId, phoneNumberId, windowOpen } = await buyerChannel(db, order);
+  const { waId, phoneNumberId, windowOpen, website } = await buyerChannel(db, order);
 
   let sent: SendResult = { waMessageId: null };
   let type: 'text' | 'document' = 'text';
@@ -125,6 +142,7 @@ export async function notifyBuyer(db: SupabaseClient, order: OrderRow, text: str
   }
   if (sent.waMessageId) {
     await recordOutbound(db, order, type, text, sent);
+    if (website && fallback !== 'none') await tellIfUnread(db, order, text);
     return;
   }
   // 'none': the message was only worth sending for free (an expired unpaid order, P4) — no paid

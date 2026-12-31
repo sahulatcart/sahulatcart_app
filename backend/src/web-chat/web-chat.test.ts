@@ -32,12 +32,15 @@ let app: FastifyInstance;
 let key: string;
 let after: string | undefined;
 let seq = 0;
+/** An internet address of its own per test: answers are counted per address, over all chats. */
+let ip = '';
+let ips = 0;
 /** The fake database has its own clock, one second a row; "now" follows it. */
 const tick = () => { const at = db.add('clock', {}).created_at as string; vi.setSystemTime(new Date(at)); };
 
 const post = (payload: Record<string, unknown>, o: { shop?: string; origin?: string; key?: string; ip?: string; site?: string } = {}) => {
   tick();
-  return app.inject({ method: 'POST', url: `/api/v1/web-chat/${o.shop ?? ALI}/messages`, headers: { origin: o.origin ?? SITE, 'x-visitor': o.key ?? key, 'x-forwarded-for': o.ip ?? '203.0.113.5', ...(o.site ? { 'x-site': o.site } : {}) }, payload: { id: `message-${++seq}`, ...payload } });
+  return app.inject({ method: 'POST', url: `/api/v1/web-chat/${o.shop ?? ALI}/messages`, headers: { origin: o.origin ?? SITE, 'x-visitor': o.key ?? key, 'x-forwarded-for': o.ip ?? ip, ...(o.site ? { 'x-site': o.site } : {}) }, payload: { id: `message-${++seq}`, ...payload } });
 };
 const read = (o: { shop?: string; origin?: string; key?: string } = {}) =>
   app.inject({ method: 'GET', url: `/api/v1/web-chat/${o.shop ?? ALI}/messages`, headers: { origin: o.origin ?? SITE, 'x-visitor': o.key ?? key } });
@@ -75,6 +78,7 @@ beforeEach(() => {
   forgetShops();
   key = KEY;
   after = undefined;
+  ip = `203.0.113.${++ips}`;
   for (const [id, name, site] of [[ALI, 'Ali Garments', 'ali.pk'], [OTHER, 'Other', 'other.pk']] as const) {
     db.add('merchants', { id, business_name: name, status: 'active', bot_persona: {}, settings: { defaultDeliveryCharge: 20000, upsellEnabled: false, websiteChat: { enabled: true } }, negotiation_defaults: { maxDiscountPct: 20 } });
     db.add('website_sites', { host: site, merchant_id: id, last_seen_at: null });
@@ -143,6 +147,15 @@ describe('an order from the website', () => {
     expect(db.rows('orders')[0]).toMatchObject({ status: 'confirmed', payment_method: 'cod', delivery_phone: '923017654321', total: 270000 });
     expect(db.rows('products')[0]!.stock).toBe(4);
     expect(db.rows('conversations')[0]).toMatchObject({ channel: 'website', merchant_id: ALI });
+  });
+
+  it('a corrected mobile number is read back again before anything is placed, with a yes or with a payment method', async () => {
+    await readBack();
+    const again = await say('haan, number 0345 1112223 hai', { kind: 'shopping', answer: 'yes', delivery: { phone: '0345 1112223' } });
+    expect(again.text).toContain('Mobile: 0345 1112223');
+    expect(db.rows('orders').every((o) => o.status === 'draft')).toBe(true);
+    await say('Confirm', {}, { buttonId: again.buttons![0]!.id });
+    expect(db.rows('orders').find((o) => o.status === 'confirmed')!.delivery_phone).toBe('923451112223');
   });
 
   it('gives the visitor in the inbox the name they gave for the delivery, once', async () => {
@@ -260,6 +273,36 @@ describe('paying in advance', () => {
     expect(db.rows('payment_claims')).toHaveLength(1);
   });
 
+  it('with two unpaid orders each gets its own screenshot', async () => {
+    await toBank();
+    after = undefined;
+    const details = await toBank();
+    expect(details.text).toContain('0101-555');
+    expect((await picture()).json().proof).toBe(true); // one more to go
+    expect((await picture()).json().proof).toBe(false);
+    expect(db.rows('orders').filter((o) => o.payment_status === 'claimed')).toHaveLength(2);
+  });
+
+  it('a screenshot that cannot be filed goes to the owner, not to nobody', async () => {
+    await toBank();
+    db.rows('payments').length = 0;
+    expect((await picture()).json().messages.at(-1).text).toContain('malik');
+    expect(db.rows('conversations')[0]!.status).toBe('human_takeover');
+    expect(db.rows('notifications').at(-1)!.body).toContain('no payment record');
+  });
+
+  it('when the chat is off, the owner is told to call instead of "sent"', async () => {
+    await toBank();
+    await picture();
+    shopRow(ALI).settings.websiteChat.enabled = false;
+    forgetShops();
+    await owner(`/orders/${order().id}/payment/verify`);
+    expect(db.rows('notifications').at(-1)).toMatchObject({ title: 'Please call the buyer: order SC-1001', body: expect.stringContaining('923017654321') });
+    const chat = db.rows('conversations')[0]!;
+    const reply = await app.inject({ method: 'POST', url: `/api/v1/admin/conversations/${chat.id}/send`, headers: OWNER, payload: { text: 'salam' } });
+    expect([reply.statusCode, reply.json().error.code]).toEqual([409, 'WEBSITE_OFF']);
+  });
+
   it('asks again when the owner refuses the screenshot', async () => {
     await toBank();
     await picture();
@@ -346,7 +389,7 @@ describe('support: an order placed somewhere else', () => {
 
   it('says the merchant’s own delivery estimate, and where a screenshot goes', async () => {
     const { p, order } = whatsappOrder({ eta_text: '2 se 3 din' });
-    expect((await say(`SC-1042 ${p}`, ASKS)).text).toBe('Aapka order SC-1042 bhej diya gaya hai. Delivery ka andaza: 2 se 3 din.');
+    expect((await say(`SC-1042 ${p}`, ASKS)).text).toBe('Aapka order SC-1042 bhej diya gaya hai. Delivery: 2 se 3 din.');
     Object.assign(order, { status: 'awaiting_payment', payment_status: 'unpaid' });
     expect((await say('payment kar di hai', { kind: 'order', orderRequest: 'paid' })).text).toContain('usi chat mein bhej dein jahan order kiya tha');
   });
@@ -410,6 +453,72 @@ describe('support: an order placed somewhere else', () => {
     expect((await say('SC-1042 kahan hai?', ASKS)).text).toContain('mobile number bhi'); // another one: not theirs yet
   });
 
+  /** An order placed in this chat: SC-1001. */
+  async function ownOrder(method = 0) {
+    db.add('bank_accounts', { merchant_id: ALI, bank_name: 'Meezan Bank', account_title: 'Ali', account_number: '0101-555', is_default: true, is_active: true });
+    const back = await readBack();
+    await say(back.buttons![method]!.title, {}, { buttonId: back.buttons![method]!.id });
+    return db.rows('orders').find((o) => o.order_number === 'SC-1001')!;
+  }
+
+  it('a yes after asking about another order never cancels, or switches, the one of this chat', async () => {
+    const { p } = whatsappOrder({ status: 'confirmed' });
+    const own = await ownOrder();
+    expect((await say('order cancel kar do', { kind: 'order', orderRequest: 'cancel' })).text).toContain('Order SC-1001 cancel kar doon?');
+    await say('SC-1042 cancel karna hai', { kind: 'order', orderRequest: 'cancel' });
+    expect((await say(typed(p))).text).toContain('Order SC-1042: Malik ko bata diya');
+    myChat().status = 'bot_active';
+    await say('haan');
+    expect(own.status).toBe('confirmed');
+  });
+
+  it('the same for the question about Cash on Delivery', async () => {
+    const { p } = whatsappOrder();
+    const own = await ownOrder(1);
+    expect((await say('COD kar dein', { kind: 'order', payment: 'cod' })).text).toContain('Cash on Delivery par kar doon?');
+    expect((await say(`SC-1042 kahan hai? ${typed(p)}`, ASKS)).text).toContain('SC-1042 bhej diya');
+    await say('ok');
+    expect(own.payment_method).toBe('bank_transfer');
+  });
+
+  it('a second order can be asked about by its number, also after one was found', async () => {
+    const { p, order } = whatsappOrder();
+    await ownOrder();
+    expect((await say(`order number 1042 kahan hai? ${typed(p)}`, ASKS)).text).toContain('SC-1042 bhej diya');
+    db.add('orders', { ...order, id: 'third', order_number: 'SC-1060', status: 'delivered' });
+    expect((await say(`aur order number 1060 ka? ${typed(p)}`, ASKS)).text).toContain('SC-1060 deliver ho chuka');
+  });
+
+  it('when the order of this chat is finished, cancelling means another one', async () => {
+    whatsappOrder({ status: 'confirmed' });
+    (await ownOrder()).status = 'delivered';
+    expect((await say('mera order cancel kar dein', { kind: 'order', orderRequest: 'cancel' })).text).toMatch(/^Order cancel karwane ke liye/);
+  });
+
+  it('while bargaining, the answer ends with the price, so "theek hai" agrees to what was said last', async () => {
+    const { p } = whatsappOrder();
+    await say('polo kitne ki hai', { kind: 'shopping', shop: 'price', productQuery: 'polo' });
+    await say('1500 mein de do', { kind: 'shopping', shop: 'offer', offerPaisa: 150000, offerScope: 'per_unit' }); // below the floor: the bot counters
+    const said = await say(`SC-1042 kahan hai? ${typed(p)}`, ASKS);
+    expect(said.text).toMatch(/SC-1042 bhej diya[^]*Polo Shirt Rs \d+ mein de sakta hoon/);
+  });
+
+  it('naming another order while one is being built does not drop the one being built', async () => {
+    const { p, order } = whatsappOrder({ status: 'confirmed' });
+    await readBack();
+    expect((await say('SC-1042 cancel kar dein', { kind: 'order', orderRequest: 'cancel' })).text).toMatch(/ek hi message mein[^]*Confirm kar doon/);
+    expect(db.rows('orders').filter((o) => o.status === 'draft')).toHaveLength(1);
+    expect((await say(`SC-1042 ka status, ${typed(p)}`, ASKS)).text).toMatch(/SC-1042 confirm ho chuka[^]*Confirm kar doon/);
+    expect([order.status, db.rows('orders').filter((o) => o.status === 'draft').length]).toEqual(['confirmed', 1]);
+  });
+
+  it('a mobile number written oddly does not become the order number', async () => {
+    const { p } = whatsappOrder();
+    await say('mera order kahan hai');
+    await say('1042');
+    expect((await say(`0${p.slice(2, 5)} ${p.slice(5, 9)} ${p.slice(9)}`)).text).toContain('SC-1042 bhej diya');
+  });
+
   it('a problem goes to the owner at once, and the bot asks for what they will need', async () => {
     const { p } = whatsappOrder({ status: 'delivered' });
     expect((await say('shirt phati hui nikli', { kind: 'order', needsHuman: true })).text).toMatch(/Malik ko bata diya[^]*order number, mobile number aur masla/);
@@ -440,6 +549,23 @@ describe('one number, three open orders', () => {
     expect(db.rows('products')[0]!.stock).toBe(5);
     expect(db.rows('conversations').at(-1)!.status).toBe('human_takeover');
     expect(db.rows('notifications').at(-1)!.body).toContain(PHONE);
+  });
+
+  it('two browsers that confirm at the same moment do not both pass', async () => {
+    open(2);
+    const a = key, first = await readBack();
+    key = 'c'.repeat(64); after = undefined;
+    const second = await readBack();
+    await Promise.all([post({ text: 'Confirm', buttonId: first.buttons![0]!.id }, { key: a }), post({ text: 'Confirm', buttonId: second.buttons![0]!.id }, { key: 'c'.repeat(64) })]);
+    expect(db.rows('orders').filter((o) => o.delivery_phone === PHONE && o.status === 'confirmed')).toHaveLength(3);
+  });
+
+  it('suggests no add-on that it would then refuse', async () => {
+    shopRow(ALI).settings.upsellEnabled = true;
+    db.add('products', { id: 'cap', merchant_id: ALI, name: 'Cap', price: 50000, negotiable: false, stock: 5, track_stock: true, is_active: true, attributes: {}, images: [] });
+    open(2);
+    await place();
+    expect(JSON.stringify(db.rows('messages').map((m) => m.body))).not.toContain('Cap');
   });
 
   it('delivered and cancelled ones, another number, and WhatsApp orders do not count', async () => {
@@ -606,6 +732,13 @@ describe('limits', () => {
       expect(await websiteMessages(db.client, ALI)).toEqual({ used: 3000, limit: 3000, extra: 0 });
     });
 
+    it('somebody the owner blocked gets no answer and costs nothing', async () => {
+      await say('salam', chatter);
+      db.rows('customers')[0]!.is_blocked = true;
+      for (let n = 0; n < 3; n++) expect((await post({ text: 'hello?' })).json().messages.filter((m: WebMessage) => m.from === 'shop')).toHaveLength(1);
+      expect(usage().inbound_count).toBe(1);
+    });
+
     it('starts again on the 1st, and keeps the bought ones', async () => {
       Object.assign(usage(), { inbound_count: WEBSITE_MESSAGES_PER_MONTH, period_month: '2026-08' });
       shopRow(ALI).website_messages_extra = 600;
@@ -635,7 +768,7 @@ describe('limits', () => {
 
   it('one internet address cannot open chats without end', async () => {
     h.next = chatter;
-    const from = (n: number) => post({ text: 'salam' }, { key: n.toString(16).padStart(64, '0'), ip: '203.0.113.99' });
+    const from = (n: number) => post({ text: 'salam' }, { key: n.toString(16).padStart(64, '0'), ip: '192.0.2.99' });
     for (let n = 1; n <= LIMITS.newChatsPerHour; n++) await from(n);
     expect(db.rows('conversations')).toHaveLength(LIMITS.newChatsPerHour);
     expect((await from(500)).json().messages[0].text).toContain('Maazrat');

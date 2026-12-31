@@ -27,14 +27,15 @@ export async function takeMessage(db: SupabaseClient, merchantId: string): Promi
   if (error) throw new Error(`website message not counted: ${error.message}`);
   const { source, used, extra } = (data as { source: 'month' | 'extra' | 'none'; used: number; extra: number }[])[0]!;
   const after = 'When none are left, the bot hands website chats to you. You can buy more in Billing.';
+  const more = 'Buy more in Billing and it answers new chats again; for the ones it gave you, press Hand back in the inbox.';
   const tell = (title: string, body: string) => notify(db, merchantId, { type: 'system', title, body, data: { action: 'website_usage' } });
   // Each number is reached once, so each is told once.
   if (source === 'month' && used === limit * 0.8) await tell('80% of website messages used', `${n(used)} of ${n(limit)} this month. ${after}`);
   if (source === 'month' && used === limit) {
     await tell('Website messages used up for this month', extra
       ? `The bot goes on with the ${n(extra)} extra messages you bought. ${after}`
-      : `The bot now hands website chats to you until the 1st. Buy more in Billing and it goes on at once.`);
+      : `The bot now hands website chats to you until the 1st. ${more}`);
   }
-  if (source === 'extra' && extra === 0) await tell('Extra website messages used up', 'The bot now hands website chats to you until the 1st. Buy more in Billing and it goes on at once.');
+  if (source === 'extra' && extra === 0) await tell('Extra website messages used up', `The bot now hands website chats to you until the 1st. ${more}`);
   return source !== 'none';
 }

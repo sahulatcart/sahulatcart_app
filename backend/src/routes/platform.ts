@@ -47,7 +47,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
         // Console triage (2026-10-14): one shop's whole state in its own row.
         getSubscription(db, m.id),
         conversationsThisMonth(db, m.id),
-        db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, reference, claimed_at, website_messages').eq('merchant_id', m.id).eq('status', 'due').order('created_at', { ascending: true }).limit(1).maybeSingle(),
+        db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, reference, claimed_at, website_messages').eq('merchant_id', m.id).eq('status', 'due').order('website_messages', { ascending: true, nullsFirst: true }).order('created_at', { ascending: true }).limit(1).maybeSingle(), // the plan's own before a message pack
       ]);
       const connection = num.data ? { status: num.data.status as string, phone: num.data.phone_e164, quality: num.data.quality_rating, flagReason: num.data.flag_reason } : { status: 'none' };
       const suspension = (m.settings as { suspension?: { reason?: string; at?: string } } | null)?.suspension ?? null;

@@ -6,7 +6,7 @@ import AppShell, { EmptyState, PageHead, PaymentPill, StatusPill } from '../../c
 import { RankedBars } from '../../components/Charts';
 import { ChatsEnded, PeriodChips, plural, SalesByDay, Stat, TopProducts, type Report } from '../../components/ReportParts';
 import { useToast } from '../../components/Toast';
-import { api, apiError, dt, rs } from '../../lib/api';
+import { api, dt, rs } from '../../lib/api';
 import { phone } from '../../lib/format';
 
 /** GET /api/v1/admin/website-bot/report: the Analytics report for the chats on the shop's own websites. */
@@ -32,9 +32,10 @@ export default function Website() {
     api(`/api/v1/admin/website-bot/report?days=${days}`)
       .then(async (r) => {
         if (!live) return;
-        if (r.status === 403) setLocked(true);
-        else if (r.ok) setA((await r.json()) as WebsiteReport);
-        else toast(await apiError(r), 'error');
+        if (r.ok) return setA((await r.json()) as WebsiteReport);
+        const { error } = (await r.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
+        if (error?.code === 'website_bot_locked') setLocked(true);
+        else toast(error?.message ?? 'Could not load this page', 'error');
       })
       .catch(() => { if (live) toast('No connection. Try again.', 'error'); })
       .finally(() => { if (live) setBusy(false); });

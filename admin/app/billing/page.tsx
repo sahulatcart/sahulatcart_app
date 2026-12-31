@@ -55,15 +55,18 @@ export default function BillingPage() {
   }
   async function buy() {
     setBusy(true);
-    const r = await api('/api/v1/admin/website-bot/messages', { method: 'POST', body: '{}' });
+    const r = await api('/api/v1/admin/website-bot/messages', { method: 'POST', body: '{}' }).catch(() => null);
     setBusy(false);
     setBuying(false);
-    if (r.ok) { toast('Invoice added below. Pay it, then enter your transfer reference.', 'success'); load(); } else toast(await apiError(r), 'error');
+    if (r?.ok) { toast('Invoice added below. Pay it, then enter your transfer reference.', 'success'); load(); } else toast(r ? await apiError(r) : 'No connection. Try again.', 'error');
   }
   async function cancel(id: string) {
     setB((cur) => cur && { ...cur, invoices: cur.invoices.map((i) => (i.id === id ? { ...i, status: 'void' } : i)) });
-    const r = await api(`/api/v1/admin/invoices/${id}/cancel`, { method: 'POST', body: '{}' });
-    if (r.ok) toast('Cancelled', 'info'); else { toast(await apiError(r), 'error'); load(); }
+    const r = await api(`/api/v1/admin/invoices/${id}/cancel`, { method: 'POST', body: '{}' }).catch(() => null);
+    if (r?.ok) return toast('Cancelled', 'info');
+    toast(r ? await apiError(r) : 'No connection. Try again.', 'error');
+    setB((cur) => cur && { ...cur, invoices: cur.invoices.map((i) => (i.id === id ? { ...i, status: 'due' } : i)) });
+    load();
   }
   async function request() {
     setBusy(true);

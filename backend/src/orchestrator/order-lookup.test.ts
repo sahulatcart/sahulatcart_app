@@ -17,15 +17,19 @@ describe('orderDetails', () => {
     ['1042 hai ji', '1042', null],
     ['main ne kal kiya tha, order number 1042', '1042', null],
     ['1042 0300-1234567', '1042', P],
-  ])('asked for them: %s', (text, number, phone) => { expect(orderDetails(text, true)).toEqual({ number, phone }); });
+    ['0300 1234 567', null, P],
+    ['0300.1234567', null, P],
+    ['order no. 1042', '1042', null],
+    ['1042 mera order number hai', '1042', null],
+  ])('asked for them: %s', (text, number, phone) => { expect(orderDetails(text, true)).toMatchObject({ number, phone }); });
 
-  it.each(['2500 mein de do', 'polo 2500 ka hai?', 'polo order karna hai 2500 mein de do', 'kitne ka hai 1500 wala', 'Rs 3000 discount', '0421234567', '0300123', 'salam'])('not an order number, even then: %s', (text) => {
-    expect(orderDetails(text, true)).toEqual({ number: null, phone: null });
+  it.each(['2500 mein de do', 'polo 2500 ka hai?', 'polo order karna hai 2500 mein de do', 'kitne ka hai 1500 wala', 'Rs 3000 discount', '0421234567', '0300123', '0300 123456', '2500 wala polo order karna hai', 'mujhe 150 polo ka order dena hai', 'salam'])('not an order number, even then: %s', (text) => {
+    expect(orderDetails(text, true)).toEqual({ number: null, named: false, phone: null });
   });
 
   it('a bare number counts only when it was asked for', () => {
     expect(orderDetails('1042', false).number).toBeNull();
-    expect(orderDetails('SC-1042 kahan hai', false).number).toBe('1042');
+    for (const text of ['SC-1042 kahan hai', 'order number 1042 kahan hai', '#1042']) expect(orderDetails(text, false)).toMatchObject({ number: '1042', named: true });
   });
 
   it('SC- and the older SK- are one series', () => {

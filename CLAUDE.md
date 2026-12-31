@@ -95,7 +95,7 @@ cd backend && npx vitest run src/negotiation/engine.test.ts    # a single file
 cd backend && npx vitest run -t "accepts at floor"             # a single test by name
 ```
 
-Current suite: **58 files, 891 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
+Current suite: **58 files, 914 tests**. `src/negotiation/engine.test.ts` mirrors the scenario table in
 [docs/spec/06-negotiation-engine.md](docs/spec/06-negotiation-engine.md) §10 and is expected to stay at
 100% — treat a failure there as a product-behavior regression, not a flaky test.
 
@@ -403,7 +403,13 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   number, then the owner. Such an order is `t.known`, **never `t.lastOrder`**, because the code may cancel or
   change that one: here both are the owner's. The two numbers are read by code, before the model.
   WhatsApp chats never do this. `needsOwner()` hands a problem over at once and asks for the details in the
-  same message, so nobody has to answer a question before a person hears of it.
+  same message, so nobody has to answer a question before a person hears of it. `elsewhere()` also ends a
+  waiting "cancel kar doon?", or the next "haan" would cancel the order of this chat instead.
+- **The chat box** (`site/widget.js`): the button is our logo with "Chat karein / Sawal poochein, yahin order
+  karein" (the logo alone once the chat was used, and after 8 s on a phone). It hangs beside `<body>`, not in it,
+  and puts itself back when a site swaps its page. The visitor's key is looked up again before a new one is made:
+  a second tab, or the page before "Back", would otherwise replace the key and lose the chat with its order.
+  Unread replies show a dot, also on the next page. No syntax or call newer than iOS 14 without a fallback.
 - **A payment screenshot from the website** comes to `POST …/proof` as a JPEG the chat box made (at most 1600
   pixels, no photo location), is taken only while an order of that visitor waits for one, and is filed by
   `recordPaymentProof()`, as WhatsApp's are. No AI and no message of the allowance, so it works while the
@@ -426,7 +432,10 @@ tag, everything in a shadow root) and [web-chat/routes.ts](backend/src/web-chat/
   chats only: `loadWebsiteReport()` feeds the same `buildReport()`, and both pages draw it with
   [components/ReportParts.tsx](admin/components/ReportParts.tsx). It is in the menu only for a shop the founders
   opened (`websiteBot` on `GET /admin/me`). Inbox and Orders name the website of a chat or an order
-  (`conversations.channel` / `site`); the inbox's 24-hour block is WhatsApp's and skips website chats.
+  (`conversations.channel` / `site`); the inbox's 24-hour block is WhatsApp's and skips website chats. The inbox
+  is two lists (`GET /admin/conversations?channel=`), 50 chats each: one list let visitors push buyers off it.
+  **When a website chat is off, nobody reads what is written to it**: a reply is refused (409 `WEBSITE_OFF`) and
+  an order update also tells the merchant to call (`canRead()` in `web-chat/access.ts`).
 - These routes set CORS headers themselves. They are the one exception to "no CORS".
 
 ### Templates and the 24-hour cost rule (M4, since 2026-10-13)

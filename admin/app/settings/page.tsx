@@ -163,7 +163,7 @@ export default function SettingsPage() {
           </div>
         </div>
         <div className="card-head" style={{ borderBottom: '1px solid var(--border)' }}>
-          <WebsiteBotRow botOn={botOn} codOn={s.settings.codEnabled !== false} />
+          <WebsiteBotRow botOn={botOn} codOn={s.settings.codEnabled !== false} hasBank={s.bankAccounts.length > 0} />
         </div>
         <div className="card-head" style={{ borderBottom: '1px solid var(--border)', display: 'block' }}>
           <div className="form-row">

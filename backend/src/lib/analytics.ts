@@ -189,14 +189,16 @@ const LATEST_ORDERS = 20;
 
 export async function loadWebsiteReport(db: SupabaseClient, merchantId: string, days: ReportDays, hosts: string[], now: Date = new Date()): Promise<WebsiteReport> {
   const from = periodStart(days, now).toISOString();
-  const [chats, placed] = await Promise.all([
+  const [chats, answered, placed] = await Promise.all([
     all<WebChatRow>((a, b) => db.from('conversations').select('id, status, current_state, last_message_at, window_expires_at, site').eq('merchant_id', merchantId).eq('channel', 'website').gte('last_message_at', from).order('id').range(a, b)),
+    all<{ conversation_id: string }>((a, b) => db.from('messages').select('conversation_id').eq('merchant_id', merchantId).eq('sender', 'agent').gte('created_at', from).order('id').range(a, b)),
     all<WebOrderRow>((a, b) => db.from('orders').select('id, order_number, conversation_id, status, payment_method, payment_status, total, placed_at, created_at, delivery_name, delivery_phone').eq('merchant_id', merchantId).not('order_number', 'is', null).gte('placed_at', from).order('id').range(a, b)),
   ]);
   // Placing an order takes a message, so the chat of every website order in the period is among these.
   const siteOf = new Map(chats.map((c) => [c.id, c.site]));
   const orders = placed.filter((o) => o.conversation_id && siteOf.has(o.conversation_id));
   const items = await loadItems(db, merchantId, orders);
+  const byOwner = new Set(answered.map((m) => m.conversation_id));
 
   const sites = new Map<string | null, WebsiteReport['sites'][number]>(hosts.map((host) => [host, { host, chats: 0, orders: 0, sales: 0 }]));
   const site = (host: string | null) => {
@@ -214,7 +216,7 @@ export async function loadWebsiteReport(db: SupabaseClient, merchantId: string, 
   for (const i of items) names.set(i.order_id, [...(names.get(i.order_id) ?? []), `${i.name_snapshot} x${i.quantity}`]);
   return {
     ...buildReport({ days, now, orders, chats, negotiations: [], items }),
-    visitors: { all: chats.length, byBot: chats.filter((c) => c.status !== 'human_takeover').length },
+    visitors: { all: chats.length, byBot: chats.filter((c) => c.status !== 'human_takeover' && !byOwner.has(c.id)).length },
     sites: [...sites.values()].sort((a, b) => b.sales - a.sales || b.chats - a.chats),
     orders: [...orders].sort((a, b) => at(b) - at(a)).slice(0, LATEST_ORDERS).map((o) => ({
       id: o.id, number: o.order_number, placedAt: o.placed_at ?? o.created_at, status: o.status, paymentStatus: o.payment_status,

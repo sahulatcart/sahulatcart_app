@@ -53,8 +53,8 @@ const Proof = Incoming.pick({ id: true, after: true }).extend({ image: z.string(
 const isJpeg = (b: Buffer): boolean => b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
 const KEY_RE = /^[0-9a-f]{64}$/;
 
-interface Chat { id: string; customer_id: string; status: string; current_state: string; context: Record<string, unknown> | null }
-const CHAT_COLS = 'id, customer_id, status, current_state, context';
+interface Chat { id: string; customer_id: string; status: string; current_state: string; context: Record<string, unknown> | null; customers: { is_blocked: boolean | null } | null }
+const CHAT_COLS = 'id, customer_id, status, current_state, context, customers(is_blocked)';
 
 /** The visitor's chat at this shop, or null when they have not written yet. */
 async function chatOf(db: SupabaseClient, merchantId: string, waId: string, site: Site | null): Promise<Chat | null> {
@@ -63,7 +63,7 @@ async function chatOf(db: SupabaseClient, merchantId: string, waId: string, site
   if (!customer.data) return null;
   const chat = await db.from('conversations').select(CHAT_COLS).eq('customer_id', customer.data.id).neq('status', 'closed').order('created_at', { ascending: false }).limit(1).maybeSingle();
   if (chat.error) throw new Error(`website chat lookup failed: ${chat.error.message}`);
-  return (chat.data as Chat | null) ?? newChat(db, merchantId, customer.data.id as string, site);
+  return (chat.data as unknown as Chat | null) ?? newChat(db, merchantId, customer.data.id as string, site);
 }
 
 async function newChat(db: SupabaseClient, merchantId: string, customerId: string, site: Site | null): Promise<Chat> {
@@ -71,7 +71,7 @@ async function newChat(db: SupabaseClient, merchantId: string, customerId: strin
     .insert({ merchant_id: merchantId, customer_id: customerId, channel: 'website', site: site?.host ?? null, status: 'bot_active', current_state: 'greeting', context: {}, unread_count: 0 })
     .select(CHAT_COLS).single();
   if (error) throw new Error(`website chat not created: ${error.message}`);
-  return data as Chat;
+  return data as unknown as Chat;
 }
 
 /** A visitor's first message. Null when no new chat may start; chats already open are never cut off. */
@@ -92,11 +92,11 @@ interface Answer {
 /** A line for this visitor only: it is not part of the chat and not saved. */
 const aside = (text: string): Answer => ({ messages: [{ id: `aside-${Date.now()}`, at: '', from: 'shop', text }], live: false });
 
-/** The visitor's order that waits for a payment screenshot. One that has arrived is the owner's to check first. */
-async function owedOrder(db: SupabaseClient, chat: Chat): Promise<{ id: string } | null> {
-  const { data, error } = await db.from('orders').select('id, payment_status').eq('customer_id', chat.customer_id).eq('status', 'awaiting_payment').order('placed_at', { ascending: false }).limit(1).maybeSingle();
+/** The visitor's newest order that still waits for a payment screenshot. One whose screenshot has arrived is the owner's to check. */
+async function owedOrder(db: SupabaseClient, chat: Chat): Promise<{ id: string; order_number: string } | null> {
+  const { data, error } = await db.from('orders').select('id, order_number').eq('customer_id', chat.customer_id).eq('status', 'awaiting_payment').neq('payment_status', 'claimed').order('placed_at', { ascending: false }).limit(1).maybeSingle();
   if (error) throw new Error(`website order lookup failed: ${error.message}`);
-  return data && data.payment_status !== 'claimed' ? { id: data.id as string } : null;
+  return data as { id: string; order_number: string } | null;
 }
 
 async function answerFor(db: SupabaseClient, chat: Chat, after?: string): Promise<Answer> {
@@ -179,8 +179,13 @@ async function proof(db: SupabaseClient, shop: Shop, site: Site | null, waId: st
   const again = await db.from('messages').select('id').eq('wa_message_id', messageId).maybeSingle();
   if (again.data) return answerFor(db, chat, msg.after); // the same picture sent twice
   const owed = await owedOrder(db, chat);
-  const pay = owed && (await db.from('payments').select('id, amount').eq('order_id', owed.id).maybeSingle()).data;
-  if (!owed || !pay) return aside(NOTHING_OWED);
+  if (!owed) return aside(NOTHING_OWED);
+  const { data: pay, error } = await db.from('payments').select('id, amount').eq('order_id', owed.id).maybeSingle();
+  if (error) throw new Error(`website payment lookup failed: ${error.message}`);
+  if (!pay) { // as on WhatsApp: the buyer cannot fix this, the owner can
+    if (chat.status === 'bot_active') await handToOwner(db, merchantId, chat, `A payment screenshot was sent for order ${owed.order_number}, but the order has no payment record, so it could not be filed. Please ask the customer for it.`);
+    return answerFor(db, (await chatOf(db, merchantId, waId, site)) ?? chat, msg.after);
+  }
   if (tooMany(`proof:${chat.id}`, LIMITS.screenshotsPerDay, DAY)) return aside(NOT_NOW);
   // A failure is a 500, and the chat box offers to send the same picture again.
   if (!(await recordPaymentProof(db, merchantId, owed.id, { buffer: picture, mimeType: 'image/jpeg' }, pay))) throw new Error('website payment screenshot not saved');
@@ -200,7 +205,7 @@ async function turn(db: SupabaseClient, shop: Shop, site: Site | null, waId: str
   const { merchantId } = shop;
   const chat = (await chatOf(db, merchantId, waId, site)) ?? (await startChat(db, shop, site, waId, ip));
   if (!chat) return aside(NOT_NOW);
-  const bot = chat.status === 'bot_active';
+  const bot = chat.status === 'bot_active' && !chat.customers?.is_blocked; // to somebody the owner blocked nobody answers, and it costs the shop nothing
 
   const recent = await db.from('messages').select('wa_message_id, direction, sender, created_at').eq('conversation_id', chat.id).order('created_at', { ascending: false }).limit(200);
   if (recent.error) throw new Error(`website chat history failed: ${recent.error.message}`);

@@ -2,6 +2,38 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-31 — Website chat: a bug hunt (about 40 fixes), our logo on the button, two inboxes (not deployed)
+
+**Asked:** test all the code of the web bot, find the bugs and fix them; the chat comes with our logo and says
+that people can chat and order there; WhatsApp and website chats in separate inboxes.
+
+Two reviewers read the branch without being told what to look for, and long conversations were run through the
+demo server. The ones that mattered most:
+
+- **A "haan" could cancel the wrong order.** Asked "SC-1001 cancel kar doon?", the visitor said they meant SC-1042;
+  the question stayed open, and the yes after the two numbers cancelled SC-1001.
+- **A second tab lost the chat and its order.** Each open page made its own key when it had none at load, and the
+  later one replaced the earlier in the browser.
+- **"Haan, number 0345… hai" placed the order on the old number.** It is read back again now, on the website.
+- **"Theek hai" after a status answer agreed to a haggled price** the bot had not just named.
+- **The second of two unpaid orders could not send its screenshot**, and would have expired.
+- **A reply was never noticed with the chat closed**, not even on the next page. There is a dot now.
+- **With the chat off, the merchant's reply said "delivered"** to somebody who could not read it.
+- **A hanging request froze the chat** until the browser gave up; it stops after 45 seconds and can be sent again.
+- **A failed read could book a message pack as the plan's payment** and overwrite the paid period.
+- A blocked visitor used up the shop's messages; the emergency stop stayed on "Stopping…" without a network;
+  Undo after removing a website lost its name; a mobile number written "0333 0001 111" became the order number;
+  "150 polo ka order dena hai" too; an unpaid pack hid the plan's invoice in the console; add-ons were suggested
+  that the limit of three would refuse; receipt links died after an hour; the chat flipped on Urdu websites; and
+  the "handled by the bot alone" number counted chats the owner had answered.
+
+**Checked:** 914 backend tests. The new ones were run against the code from before: 32 fail. The order limit under
+two confirms at the same moment is by design (`serialize()`); the fake database cannot show the race. The chat box
+in a browser: two tabs, a dead connection, a page that swaps its body, unread on the next page, phone width.
+
+**Known, on WhatsApp too, not changed:** the bot does not know a price the owner agreed by hand. After "2300
+final" from the owner and Hand back, "ok" gets the bot's own last price.
+
 ## 2026-12-31 — Website chat: customer support, also for orders placed somewhere else (not deployed)
 
 **Asked:** the website bot should handle support, not only sell: somebody who ordered on WhatsApp asks on the
