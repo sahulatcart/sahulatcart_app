@@ -8,6 +8,7 @@ import { api, apiError, apiJson } from '../../lib/api';
 import { numBox } from '../../lib/format';
 import { useToast } from '../../components/Toast';
 import { ConfirmDialog } from '../../components/Dialog';
+import { WebsiteBotRow } from '../../components/WebsiteBot';
 
 interface Kb {
   delivery?: string; returns?: string; payment?: string; address?: string; hours?: string;
@@ -16,7 +17,7 @@ interface Kb {
 interface Settings {
   business_name: string;
   negotiation_defaults: { maxDiscountPct?: number; roundsMax?: number; stalemateAction?: 'handoff' | 'hold_and_close'; bulkTiers?: Tier[] };
-  settings: { botEnabled?: boolean; defaultDeliveryCharge?: number; upsellEnabled?: boolean; kb?: Kb; afterFreeQuota?: 'continue' | 'handoff'; llmDailyCap?: number; unpaidExpiryHours?: number };
+  settings: { botEnabled?: boolean; defaultDeliveryCharge?: number; upsellEnabled?: boolean; kb?: Kb; afterFreeQuota?: 'continue' | 'handoff'; llmDailyCap?: number; unpaidExpiryHours?: number; codEnabled?: boolean };
   bot_persona: { name?: string; style?: string; greeting?: string } | null;
   bankAccounts: { id: string; bank_name: string; account_title: string; account_number: string; is_default: boolean }[];
   deliveryZones: Zone[];
@@ -46,10 +47,10 @@ export default function SettingsPage() {
     .catch(() => {});
   useEffect(() => { load(); }, []);
 
-  /** PATCH settings; on failure show the server's reason and reload so optimistic edits revert. */
+  /** PATCH settings; on failure show the server's reason and put back what the page showed before the click. */
   async function patch(body: object, ok: string, kind: 'success' | 'info' = 'success'): Promise<boolean> {
     const r = await api('/api/v1/admin/settings', { method: 'PATCH', body: JSON.stringify(body) });
-    if (r.ok) toast(ok, kind); else { toast(await apiError(r), 'error'); load(); }
+    if (r.ok) toast(ok, kind); else { setS(s); toast(await apiError(r), 'error'); load(); }
     return r.ok;
   }
 
@@ -107,9 +108,10 @@ export default function SettingsPage() {
   }
   async function delBank(id: string) {
     setDelBankId(null);
+    const before = s;
     setS((x) => x && { ...x, bankAccounts: x.bankAccounts.filter((b) => b.id !== id) }); // optimistic
     const r = await api(`/api/v1/admin/bank-accounts/${id}`, { method: 'DELETE' });
-    if (!r.ok) toast(await apiError(r), 'error');
+    if (!r.ok) { setS(before); toast(await apiError(r), 'error'); }
     load();
   }
 
@@ -161,6 +163,7 @@ export default function SettingsPage() {
             <label className="switch"><input type="checkbox" aria-label="Bot active" checked={botOn} disabled={notReady} onChange={(e) => toggleBot(e.target.checked)} /><span className="track" /></label>
           </div>
         </div>
+        <WebsiteBotRow botOn={botOn} codOn={s.settings.codEnabled !== false} hasBank={s.bankAccounts.length > 0} />
         <div className="card-head" style={{ borderBottom: '1px solid var(--border)', display: 'block' }}>
           <div className="form-row">
             <div className="field grow-sm"><label htmlFor="bot-name">Bot name</label><input id="bot-name" maxLength={40} placeholder="e.g. Sana" value={persona.name} onChange={(e) => setPersona({ ...persona, name: e.target.value })} /></div>
@@ -171,7 +174,7 @@ export default function SettingsPage() {
         </div>
         <div className="card-head" style={{ borderBottom: 0 }}>
           <div className="setting-row w-full">
-            <div><div className="t">Upsell suggestions</div><div className="d">After an order confirms, the bot suggests one cheap add-on that ships together.</div></div>
+            <div><div className="t">Upsell suggestions</div><div className="d">After an order confirms, the bot suggests one cheap add-on.</div></div>
             <label className="switch"><input type="checkbox" aria-label="Upsell suggestions" checked={s.settings.upsellEnabled !== false} onChange={(e) => toggleUpsell(e.target.checked)} /><span className="track" /></label>
           </div>
         </div>

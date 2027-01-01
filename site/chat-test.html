@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en-PK">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<!-- A shop's website chat, tried here before the shop's own site has it. Linked only from the portal, not
+     in the sitemap, and empty without a shop's ID in the address (?shop=…). -->
+<meta name="robots" content="noindex, nofollow" />
+<title>Chat test page</title>
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+<style>
+  body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #0a0d13; background: #f6f7f9; }
+  main { max-width: 34rem; margin: 0 auto; padding: 12vh 24px 120px; }
+  h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 12px; }
+  p { margin: 0 0 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Chat test page</h1>
+  <div id="ready" hidden>
+    <p>Imagine this is <strong id="site">your shop's website</strong>. The chat button is in the corner at the bottom.</p>
+    <p>An order you place here is a real order in your shop: cancel it in the portal afterwards, and its stock comes back.</p>
+    <p>No button? The website bot is off for this shop. After turning it on, wait half a minute and open this page again.</p>
+  </div>
+  <p id="none">Open this page from your portal: Settings, Website bot.</p>
+</main>
+<script>
+  // Only a shop's ID is taken from the address, never a server: a link to this page must not be able to point the chat elsewhere.
+  // ?site= names one of the shop's own websites, to try its name and products; the server ignores any other.
+  var query = new URLSearchParams(location.search), shop = query.get('shop') || '', site = query.get('site') || '';
+  if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(shop)) {
+    document.getElementById('ready').hidden = false;
+    document.getElementById('none').hidden = true;
+    var s = document.createElement('script');
+    s.src = 'widget.js';
+    s.dataset.shop = shop;
+    if (/^[a-z0-9.-]+$/i.test(site)) {
+      s.dataset.site = site;
+      document.getElementById('site').textContent = site;
+    }
+    if (location.hostname === 'localhost') s.dataset.api = 'http://localhost:8080';
+    document.body.append(s);
+  }
+</script>
+</body>
+</html>

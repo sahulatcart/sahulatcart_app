@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { getServiceClient } from '../lib/supabase';
 import { forgetLogins, requirePlatformAdmin } from '../lib/auth';
+import { forgetShops, openFor, websiteAccess } from '../web-chat/access';
 import { periodMonth } from '../lib/usage';
 import { notify } from '../lib/notify';
 import { conversationsThisMonth, getSubscription, isPlan, markInvoicePaid, planPricePaisa } from '../lib/billing';
@@ -36,6 +37,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
       .order('created_at', { ascending: false })
       .limit(100);
     const rows = (merchants ?? []).filter((m) => !q || `${m.business_name ?? ''} ${m.email ?? ''} ${m.phone ?? ''}`.toLowerCase().includes(q));
+    const access = await websiteAccess(db);
     // A few small queries per shop; the console lists at most 100 shops and is opened by one person.
     const out = await Promise.all(rows.map(async (m) => {
       const [num, owner, conv, orders, usage, sub, convs, due] = await Promise.all([
@@ -47,7 +49,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
         // Console triage (2026-10-14): one shop's whole state in its own row.
         getSubscription(db, m.id),
         conversationsThisMonth(db, m.id),
-        db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, reference, claimed_at').eq('merchant_id', m.id).eq('status', 'due').order('created_at', { ascending: true }).limit(1).maybeSingle(),
+        db.from('invoices').select('id, plan, period_start, period_end, amount_paisa, reference, claimed_at, website_messages').eq('merchant_id', m.id).eq('status', 'due').order('website_messages', { ascending: true, nullsFirst: true }).order('created_at', { ascending: true }).limit(1).maybeSingle(), // the plan's own before a message pack
       ]);
       const connection = num.data ? { status: num.data.status as string, phone: num.data.phone_e164, quality: num.data.quality_rating, flagReason: num.data.flag_reason } : { status: 'none' };
       const suspension = (m.settings as { suspension?: { reason?: string; at?: string } } | null)?.suspension ?? null;
@@ -60,9 +62,9 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
         plan: m.plan,
         createdAt: m.created_at,
         connection,
-        selling: sellingStatus({ merchant: m, subscription: sub, conversationsThisMonth: convs, connection }),
+        selling: sellingStatus({ merchant: m, subscription: sub, conversationsThisMonth: convs, connection, website: openFor(access, m.id as string) && (m.settings as { websiteChat?: { enabled?: unknown } } | null)?.websiteChat?.enabled === true }),
         subscription: sub ? { status: sub.status, plan: sub.plan, requestedPlan: sub.requested_plan, trialEndsAt: sub.trial_ends_at, currentPeriodEnd: sub.current_period_end } : null,
-        dueInvoice: due.data ? { id: due.data.id, plan: due.data.plan, periodStart: due.data.period_start, periodEnd: due.data.period_end, amountPaisa: due.data.amount_paisa, reference: due.data.reference, claimedAt: due.data.claimed_at } : null,
+        dueInvoice: due.data ? { id: due.data.id, plan: due.data.plan, periodStart: due.data.period_start, periodEnd: due.data.period_end, amountPaisa: due.data.amount_paisa, reference: due.data.reference, claimedAt: due.data.claimed_at, websiteMessages: due.data.website_messages } : null,
         lastInboundAt: conv.data?.last_message_at ?? null,
         ordersThisMonth: orders.count ?? 0,
         outboundThisMonth: (usage.data ?? []).reduce((s, u) => s + (u.outbound_count ?? 0), 0),
@@ -95,6 +97,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
     const by = req.platformCtx!.email ?? req.platformCtx!.via;
     await db.from('merchants').update({ status: 'suspended', settings: { ...(m.settings as object), suspension: { reason, at, by } } }).eq('id', id);
     forgetLogins();
+    forgetShops();
     await db.from('audit_log').insert({ merchant_id: id, actor: 'platform', user_id: req.platformCtx!.authUserId, action: 'suspend', entity: 'merchant', entity_id: id, diff: { reason, by } });
     await notify(db, id, { type: 'system', title: 'Your shop has been suspended', body: `Reason: ${reason}. The bot is not replying and the portal is read-only. Contact support to resolve this.`, data: { action: 'suspended' } });
     return reply.send({ ok: true, status: 'suspended' });
@@ -103,7 +106,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
   // ── P7 (FR-P7.5): invoices and plan changes ──
   app.get('/api/v1/platform/invoices', async (_req, reply) => {
     const [invoices, requests] = await Promise.all([
-      db.from('invoices').select('id, merchant_id, plan, period_start, period_end, amount_paisa, status, reference, claimed_at, created_at, merchants(business_name)').eq('status', 'due').order('created_at', { ascending: true }).limit(200),
+      db.from('invoices').select('id, merchant_id, plan, period_start, period_end, amount_paisa, status, reference, claimed_at, website_messages, created_at, merchants(business_name)').eq('status', 'due').order('created_at', { ascending: true }).limit(200),
       db.from('subscriptions').select('id, merchant_id, plan, status, requested_plan, current_period_end, trial_ends_at, merchants(business_name)').not('requested_plan', 'is', null).limit(200),
     ]);
     const name = (r: { merchants?: { business_name?: string } | null }) => r.merchants?.business_name ?? null;
@@ -143,6 +146,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
     delete settings.suspension;
     await db.from('merchants').update({ status: 'active', settings }).eq('id', id);
     forgetLogins();
+    forgetShops();
     await db.from('audit_log').insert({ merchant_id: id, actor: 'platform', user_id: req.platformCtx!.authUserId, action: 'unsuspend', entity: 'merchant', entity_id: id, diff: {} });
     await notify(db, id, { type: 'system', title: 'Your shop is active again', body: 'The suspension has been lifted. The bot is replying and the portal works normally.', data: { action: 'unsuspended' } });
     return reply.send({ ok: true, status: 'active' });

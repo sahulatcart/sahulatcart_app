@@ -1,7 +1,8 @@
 // The unpaid-order expiry job (P4, FR-P4.3/4.4) over FakeDb.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { FakeDb } from '../test-support/fake-db';
-import { expireUnpaidOrders, unpaidExpiryHours } from './jobs';
+import { expireUnpaidOrders } from './jobs';
+import { unpaidExpiryHours } from './validation';
 
 const sent = vi.hoisted(() => ({ texts: [] as string[] }));
 vi.mock('../whatsapp/client', () => ({
@@ -68,6 +69,22 @@ describe('expireUnpaidOrders', () => {
     expect(await expireUnpaidOrders(db.client, NOW)).toEqual([]);
     expect(status(claimed.id)).toBe('awaiting_payment');
     expect(stock()).toBe(0);
+  });
+
+  it('after a refused screenshot a website visitor has the same hours again, then the stock comes back; a WhatsApp order stays', async () => {
+    const o = bankOrder('M', 60);
+    db.rows('conversations').at(-1)!.channel = 'website';
+    o.payment_status = 'failed';
+    const wa = bankOrder('M', 60);
+    wa.payment_status = 'failed';
+    db.add('payment_claims', { order_id: wa.id, merchant_id: 'M', status: 'rejected', decided_at: ago(50) });
+    db.add('payment_claims', { order_id: o.id, merchant_id: 'M', status: 'rejected', decided_at: ago(23) });
+    expect(await expireUnpaidOrders(db.client, NOW)).toEqual([]);
+    db.rows('payment_claims').find((c) => c.order_id === o.id)!.decided_at = ago(25);
+    expect(await expireUnpaidOrders(db.client, NOW)).toEqual([o.id]);
+    expect(status(wa.id)).toBe('awaiting_payment');
+    expect(stock()).toBe(1);
+    expect(db.rows('notifications').at(-1)!.body).toContain('No new payment screenshot');
   });
 
   it('uses each merchant\'s own hours', async () => {

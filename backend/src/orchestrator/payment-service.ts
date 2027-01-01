@@ -3,7 +3,11 @@ import type { BotState } from '@app/shared';
 import { loadConfig } from '../config';
 import { logger } from '../lib/logger';
 import { notify } from '../lib/notify';
-import { sendDocument, sendTemplate, sendText } from '../whatsapp/client';
+import { unpaidExpiryHours } from '../lib/validation';
+import { sendDocument, sendTemplate, sendText, type SendResult } from '../whatsapp/client';
+import { canRead } from '../web-chat/access';
+import { isWebVisitor } from '../web-chat/channel';
+import { uploadScreenshot } from '../whatsapp/media';
 import { approvedTemplate, type TemplateKind } from '../whatsapp/templates';
 import { signedSlipUrl } from './slip';
 import { orderSlipText } from './order-service';
@@ -23,6 +27,32 @@ export interface OrderRow {
   order_number: string | null;
   slip_url: string | null;
   delivery_name?: string | null;
+}
+
+/**
+ * File a buyer's payment screenshot against their order, from either channel: stored privately, then a claim
+ * the merchant decides on. It proves nothing by itself, so nothing here marks the order paid. 'closed': the merchant
+ * cancelled or verified the order in the same moment, so there is nothing left to check.
+ */
+export async function recordPaymentProof(db: SupabaseClient, merchantId: string, orderId: string, media: { buffer: Buffer; mimeType: string }, pay: { id: string; amount: number | null }): Promise<boolean | 'closed'> {
+  const ref = await uploadScreenshot(db, merchantId, orderId, media.buffer, media.mimeType);
+  if (!ref) return false;
+  const claim = await db.from('payment_claims').insert({ payment_id: pay.id, order_id: orderId, merchant_id: merchantId, screenshot_url: ref, amount: pay.amount ?? 0, status: 'claimed' }).select('id').single();
+  if (claim.error) {
+    logger.error({ err: claim.error.message, orderId }, 'payment claim not saved');
+    return false;
+  }
+  // Before the order: the merchant opens the picture from here. Not over one that is verified.
+  const payment = await db.from('payments').update({ status: 'claimed', claimed_at: new Date().toISOString(), screenshot_url: ref }).eq('id', pay.id).in('status', ['unpaid', 'failed', 'claimed']);
+  const order = payment.error ? null : await db.from('orders').update({ payment_status: 'claimed' }).eq('id', orderId).eq('status', 'awaiting_payment').select('id').maybeSingle();
+  if (!order?.data) {
+    await db.from('payment_claims').update({ status: 'rejected', rejection_reason: 'not filed: the order was no longer waiting for a payment, or saving failed', decided_at: new Date().toISOString() }).eq('id', claim.data.id);
+    if (order && !order.error) return 'closed';
+    logger.error({ err: (payment.error ?? order?.error)?.message, orderId }, 'payment screenshot not filed');
+    return false;
+  }
+  await notify(db, merchantId, { type: 'payment_claim', title: 'Payment claim', body: 'Customer sent a payment screenshot — verify it.', data: { orderId, paymentId: pay.id } });
+  return true;
 }
 
 interface Transition {
@@ -50,35 +80,61 @@ export async function transition(db: SupabaseClient, a: Actor, orderId: string, 
   return exists.data ? { ok: false, status: 409, message: t.conflict } : { ok: false, status: 404, message: 'Order not found' };
 }
 
+/** Was this order placed in the chat on a website? Nobody there has proven who they are. */
+export async function fromWebsite(db: SupabaseClient, order: Pick<OrderRow, 'conversation_id'>): Promise<boolean> {
+  if (!order.conversation_id) return false;
+  const { data } = await db.from('conversations').select('channel').eq('id', order.conversation_id).maybeSingle();
+  return data?.channel === 'website';
+}
+
 /** The buyer's chat, its number and whether their 24-hour window is still open. */
-async function buyerChannel(db: SupabaseClient, order: OrderRow): Promise<{ waId?: string; phoneNumberId?: string; windowOpen: boolean }> {
+async function buyerChannel(db: SupabaseClient, order: OrderRow): Promise<{ waId?: string; phoneNumberId?: string; windowOpen: boolean; website?: true }> {
   const [cust, conv] = await Promise.all([
     db.from('customers').select('wa_id').eq('id', order.customer_id).single(),
     order.conversation_id ? db.from('conversations').select('whatsapp_number_id, window_expires_at').eq('id', order.conversation_id).single() : null,
   ]);
+  const waId = cust.data?.wa_id as string | undefined;
+  if (waId && isWebVisitor(waId)) return { waId, phoneNumberId: 'website', windowOpen: true, website: true }; // it waits in the chat box
   const numberQuery = db.from('whatsapp_numbers').select('phone_number_id');
   const num = conv?.data?.whatsapp_number_id
     ? await numberQuery.eq('id', conv.data.whatsapp_number_id).maybeSingle()
     : await numberQuery.eq('merchant_id', order.merchant_id).limit(1).maybeSingle();
   return {
-    waId: cust.data?.wa_id as string | undefined,
+    waId,
     phoneNumberId: num.data?.phone_number_id as string | undefined,
     windowOpen: !conv?.data?.window_expires_at || new Date(conv.data.window_expires_at).getTime() > Date.now(),
   };
 }
 
-async function recordOutbound(db: SupabaseClient, order: OrderRow, type: 'text' | 'document' | 'template', body: string, waMessageId: string, templateName?: string): Promise<void> {
+async function recordOutbound(db: SupabaseClient, order: OrderRow, type: 'text' | 'document' | 'template', body: string, sent: SendResult, templateName?: string): Promise<void> {
   if (!order.conversation_id) return;
-  await db.from('messages').insert({
+  const { error } = await db.from('messages').insert({
     conversation_id: order.conversation_id,
     merchant_id: order.merchant_id,
     direction: 'outbound',
     sender: 'system',
     type,
     body,
-    wa_message_id: waMessageId,
+    wa_message_id: sent.waMessageId,
+    ...(sent.raw ? { raw: sent.raw } : {}), // a website chat reads the receipt from here (web-chat/channel.ts)
     status: 'sent',
     ...(templateName ? { template_name: templateName } : {}),
+  });
+  if (error) logger.error({ err: error.message, orderId: order.id }, 'message to the buyer not saved');
+}
+
+/** The message is in the chat, but the chat is off on that website: the merchant has to call. */
+async function tellIfUnread(db: SupabaseClient, order: OrderRow, text: string): Promise<void> {
+  const [chat, o] = await Promise.all([
+    db.from('conversations').select('site').eq('id', order.conversation_id!).maybeSingle(),
+    db.from('orders').select('delivery_phone').eq('id', order.id).maybeSingle(),
+  ]);
+  if (await canRead(db, order.merchant_id, (chat.data?.site as string | null) ?? null)) return;
+  await notify(db, order.merchant_id, {
+    type: 'system',
+    title: `Please call the buyer: order ${order.order_number ?? ''}`.trim(),
+    body: `The chat on your website is off, so they cannot see this. Call ${o.data?.delivery_phone ?? 'them'} and tell them: "${text}"`,
+    data: { orderId: order.id },
   });
 }
 
@@ -91,9 +147,9 @@ async function recordOutbound(db: SupabaseClient, order: OrderRow, type: 'text' 
  * text as its caption), not a second message.
  */
 export async function notifyBuyer(db: SupabaseClient, order: OrderRow, text: string, slipKey?: string | null, notice: TemplateKind = 'payment_update', fallback: 'notice' | 'none' = 'notice'): Promise<void> {
-  const { waId, phoneNumberId, windowOpen } = await buyerChannel(db, order);
+  const { waId, phoneNumberId, windowOpen, website } = await buyerChannel(db, order);
 
-  let sent: { waMessageId: string | null } = { waMessageId: null };
+  let sent: SendResult = { waMessageId: null };
   let type: 'text' | 'document' = 'text';
   if (waId && phoneNumberId && windowOpen) {
     const url = slipKey ? await signedSlipUrl(db, slipKey) : null;
@@ -105,7 +161,8 @@ export async function notifyBuyer(db: SupabaseClient, order: OrderRow, text: str
     }
   }
   if (sent.waMessageId) {
-    await recordOutbound(db, order, type, text, sent.waMessageId);
+    await recordOutbound(db, order, type, text, sent);
+    if (website && fallback !== 'none') await tellIfUnread(db, order, text);
     return;
   }
   // 'none': the message was only worth sending for free (an expired unpaid order, P4) — no paid
@@ -164,7 +221,7 @@ export async function notifyBuyerNow(db: SupabaseClient, a: Actor, orderId: stri
   const params = await noticeParams(db, order, kind);
   const sent = await sendTemplate(phoneNumberId, waId, tpl.name, params, tpl.language);
   if (!sent.waMessageId) return { ok: false, status: 502, code: 'SEND_FAILED', message: `WhatsApp did not accept the message (${String(sent.errorCode ?? 'unknown')})` };
-  await recordOutbound(db, order, 'template', params.join(' | '), sent.waMessageId, tpl.name);
+  await recordOutbound(db, order, 'template', params.join(' | '), sent, tpl.name);
   await db.from('orders').update({ pending_buyer_notice: null }).eq('id', order.id);
   return { ok: true, waMessageId: sent.waMessageId, template: tpl.name };
 }
@@ -222,7 +279,13 @@ export async function rejectPayment(db: SupabaseClient, a: Actor, orderId: strin
     db.from('payments').update({ status: 'failed', rejection_reason: why }).eq('order_id', orderId),
     db.from('payment_claims').update({ status: 'rejected', rejection_reason: why, decided_at: now, decided_by_user_id: a.memberId ?? null }).eq('order_id', orderId).eq('status', 'claimed'),
   ]);
-  await notifyBuyer(db, r.order, `Maazrat, payment verify nahi ho saka${why ? ` (wajah: ${why})` : ''}. Baraye meharbani sahi screenshot dobara bhej dein.`, null, 'payment_update');
+  const because = why ? ` (wajah: ${why})` : '';
+  let text = `Maazrat, payment verify nahi ho saka${because}. Baraye meharbani sahi screenshot dobara bhej dein.`;
+  if (await fromWebsite(db, r.order)) { // there the order is cancelled when none comes (lib/jobs.ts), so they are told by when
+    const m = await db.from('merchants').select('settings').eq('id', a.merchantId).maybeSingle();
+    text = `Maazrat, order ${r.order.order_number ?? ''} ka payment screenshot verify nahi ho saka${because}. Baraye meharbani sahi screenshot yahan bhej dein. ${unpaidExpiryHours(m.data?.settings)} ghante mein na aaya to order cancel ho jaye ga.`;
+  }
+  await notifyBuyer(db, r.order, text, null, 'payment_update');
   await setCheckoutState(db, r.order, 'awaiting_payment_proof'); // accept a new screenshot
   return { ok: true };
 }

@@ -30,9 +30,17 @@ export interface SellingInput {
   subscription: Pick<Subscription, 'plan' | 'status'> | null;
   conversationsThisMonth: number;
   connection: { status: string; flagReason?: string | null };
+  /** Its website bot is open and switched on: that one sells without WhatsApp. */
+  website?: boolean;
 }
 
+/** WhatsApp's own troubles do not stop the website bot; what stops both (suspended, switched off, unpaid) does. */
 export function sellingStatus(i: SellingInput): Selling {
+  const s = whatsappStatus(i);
+  return i.website && !s.selling && !['suspended', 'bot_off', 'past_due', 'limit'].includes(s.code) ? { ...s, reason: `${s.reason}. Its website bot sells` } : s;
+}
+
+function whatsappStatus(i: SellingInput): Selling {
   const mode = botMode(i.merchant, i.subscription, i.conversationsThisMonth);
   if (mode.reason === 'suspended') return { selling: false, code: 'suspended', reason: 'Suspended from this console' };
   if (mode.reason === 'bot_off') return { selling: false, code: 'bot_off', reason: 'The owner switched the bot off' };

@@ -2,13 +2,17 @@
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Activity, ArrowLeft, ArrowLeftRight, BarChart3, Bell, CreditCard, Inbox, LayoutDashboard, LogOut, Menu, MessagesSquare, Package, ScrollText, Settings, ShieldCheck, ShoppingBag, Store, X, type LucideIcon } from 'lucide-react';
+import { Activity, ArrowLeft, ArrowLeftRight, BarChart3, Bell, CreditCard, Globe, Inbox, LayoutDashboard, Lock, LogOut, Menu, MessagesSquare, Package, ScrollText, Settings, ShieldCheck, ShoppingBag, Store, X, type LucideIcon } from 'lucide-react';
 import { api, apiJson, hasSession, signOut } from '../lib/api';
 import { disablePush } from '../lib/push';
 import Wordmark from '../components/Wordmark';
 import ThemeToggle from './ThemeToggle';
+import type { WebsiteView } from './WebsiteBotLocked';
 
 const PRODUCT_NAME = process.env.NEXT_PUBLIC_PRODUCT_NAME || 'Sahulatcart';
+/** The website bot's page: with a lock for a shop that does not have it, and not at all while the founders do not show it. Remembered between pages, so it does not blink on each one. */
+const WEBSITE = '/website';
+let websiteView: WebsiteView = 'hidden';
 // Two groups: daily operations first, shop setup second.
 const NAV: { section: string; items: { href: string; label: string; Icon: LucideIcon }[] }[] = [
   {
@@ -25,6 +29,7 @@ const NAV: { section: string; items: { href: string; label: string; Icon: Lucide
     items: [
       { href: '/catalog', label: 'Catalog', Icon: Package },
       { href: '/analytics', label: 'Analytics', Icon: BarChart3 },
+      { href: WEBSITE, label: 'Website', Icon: Globe },
       { href: '/billing', label: 'Billing', Icon: CreditCard },
       { href: '/settings', label: 'Settings', Icon: Settings },
     ],
@@ -59,6 +64,13 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
   const [hasShop, setHasShop] = useState(false);
   const [platformUnread, setPlatformUnread] = useState(0);
   const [suspension, setSuspension] = useState<string | null>(null);
+  const [website, setWebsite] = useState(websiteView);
+  const [unreachable, setUnreachable] = useState(false);
+  useEffect(() => {
+    const on = (e: Event) => setUnreachable(!(e as CustomEvent<boolean>).detail);
+    window.addEventListener('server-reached', on);
+    return () => window.removeEventListener('server-reached', on);
+  }, []);
 
   useEffect(() => {
     hasSession().then((ok) => { if (!ok) router.replace('/login'); else setReady(true); });
@@ -109,8 +121,11 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
       })
       .catch(() => { /* network error: not an answer about who this is; leave things as they are */ });
     if (!platform) {
-      apiJson<{ merchant?: { status?: string; settings?: { suspension?: { reason?: string } } } }>('/api/v1/admin/me')
-        .then((r) => setSuspension(r.merchant?.status === 'suspended' ? (r.merchant.settings?.suspension?.reason ?? 'no reason given') : null))
+      apiJson<{ websiteBot?: WebsiteView; merchant?: { status?: string; settings?: { suspension?: { reason?: string } } } }>('/api/v1/admin/me')
+        .then((r) => {
+          setSuspension(r.merchant?.status === 'suspended' ? (r.merchant.settings?.suspension?.reason ?? 'no reason given') : null);
+          setWebsite(websiteView = r.websiteBot ?? 'hidden');
+        })
         .catch(() => {});
     }
   }, [ready, platform, router]);
@@ -158,7 +173,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
             <div key={section}>
               <div className="nav-section">{section}</div>
               <div className="nav-group">
-                {items.map(({ href, label, Icon }) => {
+                {items.filter((x) => x.href !== WEBSITE || website !== 'hidden').map(({ href, label, Icon }) => {
                   const active = href === '/' ? pathname === '/' : pathname.startsWith(href);
                   return (
                     <Link key={href} href={href} className={`nav-link ${active ? 'active' : ''}`} aria-current={active ? 'page' : undefined}>
@@ -166,6 +181,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
                       {href === '/notifications' && unread > 0 && (
                         <span className="count" aria-label={`${unread} unread`}>{unread > 99 ? '99+' : unread}</span>
                       )}
+                      {href === WEBSITE && website === 'locked' && <Lock className="nav-lock" aria-label="Needs Pro" />}
                     </Link>
                   );
                 })}
@@ -201,6 +217,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
           )}
         </header>
         <main id="main" className="content" tabIndex={-1}>
+          {unreachable && <div className="status-strip warning mb-2" role="alert"><span><span className="strong block">We cannot reach the server right now</span><span className="hint">What you see may be old, and nothing can be saved. This line goes away by itself.</span></span><button type="button" className="btn ghost sm" onClick={() => window.location.reload()}>Try again</button></div>}
           {suspension && <div className="callout" role="alert" style={{ marginBottom: 16, borderColor: 'var(--danger-border)', background: 'var(--danger-tint)' }}><div className="strong">This shop is suspended.</div><div className="hint">Reason: {suspension}. The bot is not replying and the portal is read-only. Contact support to resolve this.</div></div>}
           {children}
         </main>

@@ -10,9 +10,10 @@
 //   quiet   no order, the bot still has the chat, and the buyer has written nothing for 24 hours:
 //           WhatsApp's window has closed (`window_expires_at`), so the bot cannot write first
 //   open    no order yet and the window still open: still talking, so not an outcome
-// Two kinds of chat are left out: one still in `greeting` (nobody asked about buying; on a number
+// Three kinds of chat are left out: one still in `greeting` (nobody asked about buying; on a number
 // that is also on the WhatsApp Business app these are the merchant's friends), and one in
-// `completed` with no order in the period (talk about an older order, not a new sale).
+// `completed` with no order in the period (talk about an older order, not a new sale). So is one the
+// merchant has because of a problem or an older order (`context.support`, set at the hand-over).
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { startOfTodayKarachi } from './hours';
 import { karachiDate } from './usage';
@@ -27,7 +28,7 @@ export const isReportDays = (n: number): n is ReportDays => (REPORT_DAYS as read
 const DEAD = ['cancelled', 'returned'];
 
 export interface OrderRow { id: string; conversation_id: string | null; status: string; payment_method: string; payment_status: string; total: number; placed_at: string | null; created_at: string }
-export interface ChatRow { id: string; status: string; current_state: string; last_message_at: string | null; window_expires_at?: string | null }
+export interface ChatRow { id: string; status: string; current_state: string; last_message_at: string | null; window_expires_at?: string | null; context?: { support?: boolean } | null }
 export interface NegotiationRow { status: string; list_price: number; agreed_price: number | null }
 export interface ItemRow { order_id: string; name_snapshot: string; quantity: number; line_total: number }
 
@@ -87,6 +88,7 @@ export function buildReport(input: { days: ReportDays; now: Date; orders: OrderR
     if (sold.length) { count('closed', Math.max(...sold.map(at))); continue; }
     if (mine.length) { chats.lostWhy.cancelled += 1; count('lost', Math.max(...mine.map(at))); continue; }
     if (last < from || c.current_state === 'greeting' || c.current_state === 'completed') continue;
+    if (c.current_state === 'handoff' && c.context?.support) continue;
     if (c.status === 'human_takeover' || c.current_state === 'handoff') { chats.lostWhy.handedOver += 1; count('lost', last); continue; }
     // The window runs from the buyer's own last message; `last_message_at` also moves when the merchant writes.
     const windowEnd = c.window_expires_at ? new Date(c.window_expires_at).getTime() : last + WINDOW_MS;
@@ -155,17 +157,72 @@ async function all<T>(page: (from: number, to: number) => Page): Promise<T[]> {
 
 const IDS = 150; // order ids per request: an `in (…)` filter travels in the URL
 
-export async function loadReport(db: SupabaseClient, merchantId: string, days: ReportDays, now: Date = new Date()): Promise<Report> {
-  const from = periodStart(days, now).toISOString();
-  const [orders, chats, negotiations] = await Promise.all([
-    all<OrderRow>((a, b) => db.from('orders').select('id, conversation_id, status, payment_method, payment_status, total, placed_at, created_at').eq('merchant_id', merchantId).not('order_number', 'is', null).gte('placed_at', from).order('id').range(a, b)),
-    all<ChatRow>((a, b) => db.from('conversations').select('id, status, current_state, last_message_at, window_expires_at').eq('merchant_id', merchantId).gte('last_message_at', from).order('id').range(a, b)),
-    all<NegotiationRow>((a, b) => db.from('negotiations').select('status, list_price, agreed_price').eq('merchant_id', merchantId).gte('updated_at', from).order('id').range(a, b)),
-  ]);
+async function loadItems(db: SupabaseClient, merchantId: string, orders: OrderRow[]): Promise<ItemRow[]> {
   const ids = orders.map((o) => o.id);
   const items: ItemRow[] = [];
   for (let i = 0; i < ids.length; i += IDS) {
     items.push(...(await all<ItemRow>((a, b) => db.from('order_items').select('order_id, name_snapshot, quantity, line_total').eq('merchant_id', merchantId).in('order_id', ids.slice(i, i + IDS)).order('id').range(a, b))));
   }
-  return buildReport({ days, now, orders, chats, negotiations, items });
+  return items;
+}
+
+export async function loadReport(db: SupabaseClient, merchantId: string, days: ReportDays, now: Date = new Date()): Promise<Report> {
+  const from = periodStart(days, now).toISOString();
+  const [orders, chats, negotiations] = await Promise.all([
+    all<OrderRow>((a, b) => db.from('orders').select('id, conversation_id, status, payment_method, payment_status, total, placed_at, created_at').eq('merchant_id', merchantId).not('order_number', 'is', null).gte('placed_at', from).order('id').range(a, b)),
+    all<ChatRow>((a, b) => db.from('conversations').select('id, status, current_state, last_message_at, window_expires_at, context').eq('merchant_id', merchantId).gte('last_message_at', from).order('id').range(a, b)),
+    all<NegotiationRow>((a, b) => db.from('negotiations').select('status, list_price, agreed_price').eq('merchant_id', merchantId).gte('updated_at', from).order('id').range(a, b)),
+  ]);
+  return buildReport({ days, now, orders, chats, negotiations, items: await loadItems(db, merchantId, orders) });
+}
+
+// ── The Website page: the same report for the chats on the merchant's own websites ──
+interface WebChatRow extends ChatRow { site: string | null }
+interface WebOrderRow extends OrderRow { order_number: string; delivery_name: string | null; delivery_phone: string | null }
+export interface WebsiteReport extends Report {
+  /** Visitors who wrote at least once, and those the bot answered without the merchant. */
+  visitors: { all: number; byBot: number };
+  /** One row per website; `host` null is our own test page. */
+  sites: { host: string | null; chats: number; orders: number; sales: number }[];
+  /** The newest orders of the period. */
+  orders: { id: string; number: string; placedAt: string; status: string; paymentStatus: string; total: number; name: string | null; phone: string | null; items: string; host: string | null }[];
+}
+const LATEST_ORDERS = 20;
+
+export async function loadWebsiteReport(db: SupabaseClient, merchantId: string, days: ReportDays, hosts: string[], now: Date = new Date()): Promise<WebsiteReport> {
+  const from = periodStart(days, now).toISOString();
+  const [chats, answered, placed] = await Promise.all([
+    all<WebChatRow>((a, b) => db.from('conversations').select('id, status, current_state, last_message_at, window_expires_at, context, site').eq('merchant_id', merchantId).eq('channel', 'website').gte('last_message_at', from).order('id').range(a, b)),
+    all<{ conversation_id: string }>((a, b) => db.from('messages').select('conversation_id').eq('merchant_id', merchantId).eq('sender', 'agent').gte('created_at', from).order('id').range(a, b)),
+    all<WebOrderRow>((a, b) => db.from('orders').select('id, order_number, conversation_id, status, payment_method, payment_status, total, placed_at, created_at, delivery_name, delivery_phone').eq('merchant_id', merchantId).not('order_number', 'is', null).gte('placed_at', from).order('id').range(a, b)),
+  ]);
+  // Placing an order takes a message, so the chat of every website order in the period is among these.
+  const siteOf = new Map(chats.map((c) => [c.id, c.site]));
+  const orders = placed.filter((o) => o.conversation_id && siteOf.has(o.conversation_id));
+  const items = await loadItems(db, merchantId, orders);
+  const byOwner = new Set(answered.map((m) => m.conversation_id));
+
+  const sites = new Map<string | null, WebsiteReport['sites'][number]>(hosts.map((host) => [host, { host, chats: 0, orders: 0, sales: 0 }]));
+  const site = (host: string | null) => {
+    if (!sites.has(host)) sites.set(host, { host, chats: 0, orders: 0, sales: 0 }); // a website taken off the list keeps its past
+    return sites.get(host)!;
+  };
+  for (const c of chats) site(c.site).chats += 1;
+  for (const o of orders) {
+    if (DEAD.includes(o.status)) continue;
+    const s = site(siteOf.get(o.conversation_id!)!);
+    s.orders += 1;
+    s.sales += o.total;
+  }
+  const names = new Map<string, string[]>();
+  for (const i of items) names.set(i.order_id, [...(names.get(i.order_id) ?? []), `${i.name_snapshot} x${i.quantity}`]);
+  return {
+    ...buildReport({ days, now, orders, chats, negotiations: [], items }),
+    visitors: { all: chats.length, byBot: chats.filter((c) => c.status !== 'human_takeover' && !byOwner.has(c.id)).length },
+    sites: [...sites.values()].sort((a, b) => b.sales - a.sales || b.chats - a.chats),
+    orders: [...orders].sort((a, b) => at(b) - at(a)).slice(0, LATEST_ORDERS).map((o) => ({
+      id: o.id, number: o.order_number, placedAt: o.placed_at ?? o.created_at, status: o.status, paymentStatus: o.payment_status,
+      total: o.total, name: o.delivery_name, phone: o.delivery_phone, items: (names.get(o.id) ?? []).join(', '), host: siteOf.get(o.conversation_id!) ?? null,
+    })),
+  };
 }

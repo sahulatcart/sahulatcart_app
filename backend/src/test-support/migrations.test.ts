@@ -41,7 +41,7 @@ const migrations = readdirSync(DIR).filter((f) => f.endsWith('.sql')).sort().map
 
 describe('table-returning PL/pgSQL functions in db/migrations', () => {
   it('finds the functions it is meant to check', () => {
-    expect(tableFunctions(migrations).map((f) => f.name).sort()).toEqual(['bump_message_usage', 'create_merchant_for_user']);
+    expect(tableFunctions(migrations).map((f) => f.name).sort()).toEqual(['bump_message_usage', 'create_merchant_for_user', 'pay_website_messages', 'take_website_message']);
   });
 
   it('the original 0011 definition is recognised as broken', () => {

@@ -58,11 +58,15 @@ class Query implements PromiseLike<Result> {
   private matching(): Row[] { return this.db.rows(this.table).filter((r) => this.filters.every((f) => f(r))); }
 
   private run(): Result {
+    if (this.db.broken.has(`${this.op} ${this.table}`)) return { data: null, error: { code: '08006', message: 'connection lost' } };
     let rows: Row[];
     const table = this.db.rows(this.table);
     if (this.op === 'insert') {
-      // The one unique constraint the code relies on as logic: webhook_events.event_id is the idempotency check.
-      const dup = this.table === 'webhook_events' && [this.payload].flat().some((p) => table.some((r) => r.event_id === p.event_id));
+      // The unique constraints the code relies on as logic: webhook_events.event_id is the idempotency check, website_sites.host is one shop per website.
+      const key = ({ webhook_events: 'event_id', website_sites: 'host' } as Record<string, string>)[this.table];
+      const dup = (!!key && [this.payload].flat().some((p) => table.some((r) => r[key] === p[key])))
+        // 0024 one_due_website_messages
+        || (this.table === 'invoices' && [this.payload].flat().some((p) => p.website_messages && table.some((r) => r.merchant_id === p.merchant_id && r.status === 'due' && r.website_messages)));
       if (dup) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
       rows = [this.payload].flat().map((r) => this.db.add(this.table, r));
     }
@@ -106,9 +110,10 @@ export class FakeDb {
   karachiToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
 
   rpcs: Record<string, (args: Row) => unknown> = {
-    // db/migrations/0011: one row per number per month, atomic increments, AI calls per day.
+    // db/migrations/0011 and 0024: one row per number per month, atomic increments, AI calls per day.
     bump_message_usage: ({ p_phone, p_month, p_outbound, p_inbound, p_llm }) => {
-      const num = this.rows('whatsapp_numbers').find((n) => n.phone_number_id === p_phone);
+      const web = p_phone.startsWith('web:') && this.rows('merchants').find((m) => m.id === p_phone.slice(4));
+      const num = web ? { merchant_id: web.id } : this.rows('whatsapp_numbers').find((n) => n.phone_number_id === p_phone);
       if (!num) return [];
       let row = this.rows('message_usage').find((u) => u.phone_number_id === p_phone && u.period_month === p_month && u.merchant_id === num.merchant_id);
       if (!row) row = this.add('message_usage', { merchant_id: num.merchant_id, phone_number_id: p_phone, period_month: p_month, outbound_count: 0, inbound_count: 0, llm_calls: 0, llm_calls_day: this.karachiToday });
@@ -117,6 +122,24 @@ export class FakeDb {
       row.llm_calls = (row.llm_calls_day === this.karachiToday ? row.llm_calls : 0) + (p_llm ?? 0);
       row.llm_calls_day = this.karachiToday;
       return [{ merchant_id: row.merchant_id, outbound_count: row.outbound_count, inbound_count: row.inbound_count, llm_calls: row.llm_calls }];
+    },
+    // db/migrations/0024: the month's allowance first, then the bought messages.
+    take_website_message: ({ p_merchant, p_month, p_limit }) => {
+      const shop = this.rows('merchants').find((m) => m.id === p_merchant)!;
+      let row = this.rows('message_usage').find((u) => u.phone_number_id === `web:${p_merchant}` && u.period_month === p_month);
+      if (!row) row = this.add('message_usage', { merchant_id: p_merchant, phone_number_id: `web:${p_merchant}`, period_month: p_month, outbound_count: 0, inbound_count: 0, llm_calls: 0, llm_calls_day: this.karachiToday });
+      const extra = shop.website_messages_extra ?? 0;
+      if (row.inbound_count < p_limit) return [{ source: 'month', used: ++row.inbound_count, extra }];
+      if (extra > 0) return [{ source: 'extra', used: p_limit, extra: (shop.website_messages_extra = extra - 1) }];
+      return [{ source: 'none', used: p_limit, extra: 0 }];
+    },
+    pay_website_messages: ({ p_invoice, p_by }) => {
+      const inv = this.rows('invoices').find((i) => i.id === p_invoice && i.status === 'due' && i.website_messages);
+      if (!inv) return [];
+      Object.assign(inv, { status: 'paid', paid_at: new Date().toISOString(), marked_by_platform_admin: p_by });
+      const shop = this.rows('merchants').find((m) => m.id === inv.merchant_id)!;
+      shop.website_messages_extra = (shop.website_messages_extra ?? 0) + inv.website_messages;
+      return [{ shop: shop.id, messages: inv.website_messages, amount: inv.amount_paisa, extra: shop.website_messages_extra }];
     },
     create_merchant_for_user: ({ p_auth_user, p_email, p_shop, p_owner, p_phone, p_attestations }) => {
       const mine = this.rows('merchant_users').find((u) => u.auth_user_id === p_auth_user && u.is_active);
@@ -151,6 +174,9 @@ export class FakeDb {
     },
   };
 
+  /** What the database refuses in this test, as 'select orders' or 'insert messages'. */
+  broken = new Set<string>();
+
   /** Storage keys deleted through the fake, in order. */
   removed: string[] = [];
   storage = {
@@ -162,7 +188,7 @@ export class FakeDb {
   };
 
   /** Empty every table (route modules capture the client once, so tests reset rather than replace it). */
-  reset(): void { this.tables = {}; this.counters = {}; this.removed = []; }
+  reset(): void { this.tables = {}; this.counters = {}; this.removed = []; this.broken.clear(); }
   rows(table: string): Row[] { return (this.tables[table] ??= []); }
   add(table: string, r: Row): Row {
     const row = { id: crypto.randomUUID(), created_at: new Date((this.clock += 1000)).toISOString(), ...clone(r) };

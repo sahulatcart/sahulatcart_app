@@ -55,6 +55,7 @@ const schema = z.object({
   // so the pilot can change them without a deploy. PLATFORM_BANK_DETAILS is multi-line ("\n").
   PLAN_BASIC_PRICE_PAISA: z.coerce.number().int().nonnegative().default(500000),
   PLAN_PRO_PRICE_PAISA: z.coerce.number().int().nonnegative().default(1200000),
+  WEBSITE_PACK_PRICE_PAISA: z.coerce.number().int().positive().default(40000), // WEBSITE_PACK_MESSAGES extra website messages
   PLATFORM_BANK_DETAILS: z.string().default('').transform((s) => s.replace(/\\n/g, '\n')),
 
   // Error reporting (P6): a missing DSN means Sentry is never initialised.

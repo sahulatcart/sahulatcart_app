@@ -61,12 +61,12 @@ export async function notify(db: SupabaseClient, merchantId: string, input: Noti
   return id;
 }
 
-// ── The founders' inbox (U2, docs/launch/PLATFORM-PANEL-UZAIR.md). The four things only founders act
+// ── The founders' inbox (U2, docs/launch/PLATFORM-PANEL-UZAIR.md). The things only founders act
 // on. The row goes to platform_notifications; every active platform admin with an email gets the
 // alert, under the digest key 'platform' so the five-in-five-minutes rule applies as for a merchant.
 // Never push: push subscriptions belong to merchant members. The table arrives with migration 0020
 // and the code deploys first, so a failed insert is a warning, never an error for the caller.
-export type PlatformKind = 'invoice_claimed' | 'plan_requested' | 'whatsapp_attention' | 'job_failed';
+export type PlatformKind = 'invoice_claimed' | 'plan_requested' | 'whatsapp_attention' | 'job_failed' | 'website_added';
 export interface PlatformNotifyInput { kind: PlatformKind; merchantId?: string | null; title: string; body: string; data?: Record<string, unknown> }
 
 export async function notifyPlatform(db: SupabaseClient, input: PlatformNotifyInput): Promise<string | null> {

@@ -218,6 +218,7 @@ export async function switchBankOrderToCod(db: SupabaseClient, ctx: { merchantId
     .from('orders')
     .update({ status: 'confirmed', payment_method: 'cod', payment_status: 'cod_pending' })
     .match({ id: orderId, merchant_id: ctx.merchantId, status: 'awaiting_payment' })
+    .neq('payment_status', 'claimed') // their screenshot has arrived since the bot asked: somebody who paid must not be asked for the cash
     .select('*')
     .maybeSingle();
   if (error) logger.error({ err: error.message, orderId }, 'switch to COD failed');

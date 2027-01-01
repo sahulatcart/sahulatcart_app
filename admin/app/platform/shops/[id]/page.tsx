@@ -8,6 +8,7 @@ import Dialog from '../../../../components/Dialog';
 import { api, apiError, apiJson, dt, rs } from '../../../../lib/api';
 import { fileUrl } from '../../../../lib/format';
 import { useToast } from '../../../../components/Toast';
+import { WebsiteBotShop, type ShopWebsiteBot } from '../../../../components/WebsiteBot';
 import { ago, changePlan, ChangePlanDialog, day, phone, SellingBadge, sellingTone, type PlanOption, type Selling } from '../../../../components/ConsoleParts';
 
 /**
@@ -22,12 +23,13 @@ interface Detail {
   bankAccounts: { id: string; bank_name: string; account_title: string | null; is_default: boolean; is_active: boolean }[];
   zones: { id: string; area_name: string; city: string | null; charge: number; is_serviceable: boolean; eta_text: string | null }[];
   subscription: { plan: string; status: string; trial_ends_at: string | null; current_period_end: string | null; requested_plan: string | null } | null;
-  invoices: { id: string; plan: string; period_start: string; period_end: string; amount_paisa: number; status: string; reference: string | null }[];
+  invoices: { id: string; plan: string; period_start: string; period_end: string; amount_paisa: number; status: string; reference: string | null; website_messages: number | null }[];
   usage: { outbound: number; freeQuota: number; paidOutbound: number; estimatedCostPaisa: number; llmCallsToday: number; llmDailyCap: number };
   conversationsThisMonth: number;
   limits: { conversations: number };
   selling: Selling;
   impact: { liveChats: number; midCheckout: number };
+  websiteBot: ShopWebsiteBot;
   counts: { orders: number; chats: number; products: number };
   plans: PlanOption[];
   readiness: { ready: boolean; steps: Record<string, { ok: boolean; reason?: string }> };
@@ -129,7 +131,7 @@ export default function PlatformShop() {
   if (!d) return <AppShell variant="platform"><BackLink href="/platform" label="Shops" /><div className="skeleton" style={{ height: 40, width: 260, marginBottom: 20 }} /><div className="skeleton" style={{ height: 64, marginBottom: 20 }} /><div className="skeleton" style={{ height: 240 }} /></AppShell>;
 
   const m = d.merchant;
-  const s = (m.settings ?? {}) as { botEnabled?: boolean; codEnabled?: boolean; defaultDeliveryCharge?: number; afterFreeQuota?: string; unpaidExpiryHours?: number; suspension?: { reason?: string; at?: string; by?: string } };
+  const s = (m.settings ?? {}) as { botEnabled?: boolean; codEnabled?: boolean; defaultDeliveryCharge?: number; afterFreeQuota?: string; unpaidExpiryHours?: number; websiteChat?: { enabled?: boolean }; suspension?: { reason?: string; at?: string; by?: string } };
   const nd = (m.negotiation_defaults ?? {}) as { maxDiscountPct?: number; roundsMax?: number; stalemateAction?: string };
   const hours = Object.entries(m.business_hours ?? {});
   const suspended = m.status === 'suspended';
@@ -179,8 +181,8 @@ export default function PlatformShop() {
           </div>
           {d.invoices.length > 0 && (
             <><div className="divider" /><h3 style={{ marginBottom: 8 }}>Invoices</h3>
-              <div className="table-wrap"><table><thead><tr><th>Period</th><th>Plan</th><th className="num">Amount</th><th>Status</th><th>Reference</th></tr></thead><tbody>
-                {d.invoices.map((i) => <tr key={i.id}><td style={{ whiteSpace: 'nowrap' }}>{day(i.period_start)} to {day(i.period_end)}</td><td>{planName(i.plan)}</td><td className="num">{rs(i.amount_paisa)}</td><td><Pill kind={subTone(i.status)}>{humanize(i.status)}</Pill></td><td className="mono">{i.reference ?? '—'}</td></tr>)}
+              <div className="table-wrap"><table><thead><tr><th>Period</th><th>For</th><th className="num">Amount</th><th>Status</th><th>Reference</th></tr></thead><tbody>
+                {d.invoices.map((i) => <tr key={i.id}><td style={{ whiteSpace: 'nowrap' }}>{i.website_messages ? day(i.period_start) : `${day(i.period_start)} to ${day(i.period_end)}`}</td><td>{i.website_messages ? `${i.website_messages.toLocaleString('en-PK')} website messages` : planName(i.plan)}</td><td className="num">{rs(i.amount_paisa)}</td><td><Pill kind={subTone(i.status)}>{humanize(i.status)}</Pill></td><td className="mono">{i.reference ?? '—'}</td></tr>)}
               </tbody></table></div>
             </>
           )}
@@ -212,6 +214,8 @@ export default function PlatformShop() {
           </details>
         </div>
       </div>
+
+      <WebsiteBotShop shopId={m.id} name={m.business_name} bot={d.websiteBot} own={s.websiteChat} onSaved={(open) => setD((x) => x && { ...x, websiteBot: { ...x.websiteBot, open } })} />
 
       <div className="grid-2" style={{ marginTop: 16, alignItems: 'start', gap: 16 }}>
         <div className="card pad">

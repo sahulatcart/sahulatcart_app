@@ -2,6 +2,325 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2026-12-31 — Website chat: three testers who had never seen it, about 75 fixes (not deployed)
+
+**Asked:** test the web bot again from the start with two or three agents that know nothing about it; they write test
+cases and check each one; fix what they find.
+
+Each tester got only a page on what the bot should do, wrote cases from it before reading any code, and had a copy of
+the system of their own: a customer (96 cases, 23 failed), the shop owner, staff and founders (75, 20 failed), and
+somebody who cheats (54, 11 failed). Nobody could read another visitor's chat, reach another shop, buy under the lowest
+price, pay cash above the limit or get an order marked paid.
+
+**The worst ones.** Most sat in code that WhatsApp uses too, so **the live WhatsApp bot changes with this merge.**
+- "SC-1033 cancel kar do" while another order was being built cancelled the one being built. A named order is now the
+  one that is meant, for cancel, change, status and Cash on Delivery.
+- After the owner's own offer ("5500 mein de deta hoon") and "Hand back", the buyer's "ok" placed the order at the
+  bot's price. Hand back now drops the open question.
+- A complaint sent together with the mobile number the bot had asked for was answered with the order's status.
+- With no connection "Verify" showed an order as Paid while nothing was saved, and a reply in the inbox vanished:
+  `api()` rejected, and some 45 callers did not catch it. It answers like any other failure now.
+- A chat the bot handed over was on neither the dashboard nor the inbox's count: `unread_count` stayed 0.
+- A failed read was taken for "nothing there": the bot answered over the owner, or forgot the order.
+- A refused screenshot kept the order, and its stock, for good.
+
+**The first fixes had bugs of their own**, found by sending two testers back with the fixed code; no test of ours saw
+them. Taking "#123" for an order number threw away the mobile number in "House #123, … 0300-…". Repeating the bank
+details on request also answered "kahan gaye mere paise?". Replaying a failed WhatsApp message let an old "haan" place
+a newer order, and two quick "haan" did the same on a website. Test the fix, not only the bug.
+
+**Rules that are new:** more than 20 pieces of one product on a website go to the owner; an order whose screenshot has
+arrived is cancelled only by the owner; after a refused screenshot a website order expires after the shop's usual hours,
+and the refusal says so in the chat (WhatsApp orders stay open, as before: the owner wants this on the website only).
+
+**Known and left:** a reload shows the newest 50 lines and one's own picture as text; small orders under many made-up
+numbers can still hold stock.
+**Checked:** 1,024 backend tests, of which some 110 are new; the portal's pages have no tests of their own and were
+checked in the browser; typecheck, lint, production build. **Not checked:** the real AI, real phones, live WhatsApp.
+
+## 2026-12-31 — Website chat: shops without it see it blurred, with "Buy Pro" (not deployed)
+
+**Asked:** a shop with the website bot sees everything that belongs to it; a Basic shop sees the same places
+blurred, with "Buy Pro to use the website bot" and a small info icon that says what it can do.
+
+**Now.** Settings (blurred switch, info icon, "Buy Pro"), the Website page and the Website inbox show an example
+behind the offer; the menu item has a lock. "Buy Pro" opens Billing with Pro chosen. A shop on Pro that is not
+opened reads "Contact Sahulatcart" instead, and Access marks it "On Pro, not opened yet".
+
+- **"Show it to all merchants" in Access, off at first.** The owner wants to test on live before anybody knows,
+  and without this the merge alone would have shown "Buy Pro" to every shop. Off, only the opened shops see
+  anything, the line in Billing included. On, the others see it blurred; it gives the bot to nobody.
+- **A shop that had the bot before keeps its website chats**: with chats in the list, the list is shown.
+
+**Checked:** 915 backend tests; typecheck, lint, the portal's production build; in a browser as an opened shop, a
+Basic shop before and after the switch, and a Pro shop that is not opened; phone width and dark mode.
+**pricing.html keeps "Coming soon" on Pro** (the owner's decision): the website bot is part of Pro, so it comes with
+Pro. The portal said it nowhere, so a merchant could take "Buy Pro" for something to have today. It now reads "Pro is
+coming soon" with "Ask for Pro", which only tells the founders. To change back the day Pro is sold.
+
+## 2026-12-31 — Website chat: a bug hunt (about 40 fixes), our logo on the button, two inboxes (not deployed)
+
+**Asked:** test all the code of the web bot, find the bugs and fix them; the chat comes with our logo and says
+that people can chat and order there; WhatsApp and website chats in separate inboxes.
+
+Two reviewers read the branch without being told what to look for, and long conversations were run through the
+demo server. The ones that mattered most:
+
+- **A "haan" could cancel the wrong order.** Asked "SC-1001 cancel kar doon?", the visitor said they meant SC-1042;
+  the question stayed open, and the yes after the two numbers cancelled SC-1001.
+- **A second tab lost the chat and its order.** Each open page made its own key when it had none at load, and the
+  later one replaced the earlier in the browser.
+- **"Haan, number 0345… hai" placed the order on the old number.** It is read back again now, on the website.
+- **"Theek hai" after a status answer agreed to a haggled price** the bot had not just named.
+- **The second of two unpaid orders could not send its screenshot**, and would have expired.
+- **A reply was never noticed with the chat closed**, not even on the next page. There is a dot now.
+- **With the chat off, the merchant's reply said "delivered"** to somebody who could not read it.
+- **A hanging request froze the chat** until the browser gave up; it stops after 45 seconds and can be sent again.
+- **A failed read could book a message pack as the plan's payment** and overwrite the paid period.
+- A blocked visitor used up the shop's messages; the emergency stop stayed on "Stopping…" without a network;
+  Undo after removing a website lost its name; a mobile number written "0333 0001 111" became the order number;
+  "150 polo ka order dena hai" too; an unpaid pack hid the plan's invoice in the console; add-ons were suggested
+  that the limit of three would refuse; receipt links died after an hour; the chat flipped on Urdu websites; and
+  the "handled by the bot alone" number counted chats the owner had answered.
+
+**Checked:** 914 backend tests. The new ones were run against the code from before: 32 fail. The order limit under
+two confirms at the same moment is by design (`serialize()`); the fake database cannot show the race. The chat box
+in a browser: two tabs, a dead connection, a page that swaps its body, unread on the next page, phone width.
+
+**Known, on WhatsApp too, not changed:** the bot does not know a price the owner agreed by hand. After "2300
+final" from the owner and Hand back, "ok" gets the bot's own last price.
+
+## 2026-12-31 — Website chat: customer support, also for orders placed somewhere else (not deployed)
+
+**Asked:** the website bot should handle support, not only sell: somebody who ordered on WhatsApp asks on the
+website where the order is, and gets the answer. No courier and no tracking number.
+
+**Now.** "Mera order kahan hai?" with no order in the chat: the bot asks for the order number and the mobile
+number on it, checks that they belong together, and tells the status (and the merchant's own estimate, when
+there is one). Cancelling or changing such an order goes to the owner with a note. A problem ("phata hua
+nikla") reaches the owner at once, and the bot asks for the order number and the details in the same message.
+
+- **The order number alone is not proof**: they count up, so SC-1041 is somebody else's. Both are asked for,
+  the answer has nothing private in it, a mismatch does not say which is wrong, and wrong tries are counted
+  per chat and per mobile number (a new browser is a new chat, so the first alone would have been no limit).
+- **An order found this way must not become `lastOrder`**: that is the one a "haan" may cancel.
+- **"polo 2500 ka hai?" was first read as order number 2500** when the bot had just asked for one. A bare number
+  counts only alone, or next to "order" or "number".
+- **A question about an order does not turn a new visitor into a buyer who left**: the chat stays new, so
+  "Did not come back" on the Website page is not filled with support. A complaint still counts under "Sale not
+  made, handed to you", as it does for WhatsApp.
+
+**Checked:** 891 backend tests; the comparison of the mobile number and the limit per number were each removed
+once, and the tests failed; in a browser, with an order placed on WhatsApp. **Not checked:** the real AI. It has
+to see that "parcel nahi aaya abhi tak" is a problem and "parcel kab aayega" a question.
+
+## 2026-12-31 — Website chat, step 3: the Website page, and which chat or order came from a website (not deployed)
+
+**Asked:** a dashboard that shows which orders came from the website and how many chats the bot handled.
+
+**Now.** "Website" in the menu, only for a shop the founders opened: chats and how many the bot handled alone,
+orders, sales, the month's messages, how the chats ended, sales by day, the newest 20 orders with the
+customer's number, top products, and sales by website. Inbox and Orders show the website's address.
+
+- **The numbers are Analytics' own.** The page filters the rows and calls the same `buildReport()`, so the two
+  pages cannot count a sale differently. The chart cards moved out of the Analytics page into
+  `ReportParts.tsx`; Analytics shows what it did before.
+- **The owner could not answer a website visitor after 24 hours.** The backend allowed it since step 1; the
+  inbox still applied WhatsApp's rule and disabled the box.
+- **Every visitor was "Website visitor" in the inbox.** They get the name they give for the delivery, once; a
+  name already changed is left alone.
+- **`GET /admin/conversations`, `/orders` and `/me` now need migration 0024**: apply it before this deploys, or
+  the inbox and the orders list come back empty for every shop, WhatsApp included.
+
+**Checked:** 860 backend tests, one with WhatsApp orders and another shop's orders that must not appear;
+typecheck, lint, the portal's production build; in a browser with a month of made-up sales, on a phone width,
+in dark mode, and as a shop that is not open (no menu item, and the page says so).
+
+## 2026-12-30 — Website chat: advance payment, and two rules against fake orders (not deployed)
+
+**Asked:** a way to pay in advance on the website; advance payment for orders above an amount; at most three
+open website orders per mobile number; and Rs 400 for 1,000 extra messages.
+
+**Now.** The website offers the shop's own payment methods, like WhatsApp. A bank order shows the merchant's
+account and a "Payment ka screenshot bhejein" button; the merchant checks their account and verifies it on the
+order page, and the visitor gets the receipt in the chat. Settings has "Advance payment for orders above Rs …"
+(empty: never). The fourth open order of a number is not placed: the owner gets the chat, no stock is held.
+
+- **The check is on the total when the order is placed, not only when it is read back.** An old Cash on
+  Delivery button, or a rule set meanwhile, would otherwise have got round it. Both rules were removed once
+  to see the tests fail, and they do.
+- **The receipt after "verify" was missing on the website**: `recordOutbound()` saved the text of an order
+  message and dropped what the chat box needs to show its file. Cash orders go another way, so step 1 never
+  showed it. Seen only by doing the whole order in a browser.
+- **The upload is not open to everybody**: a JPEG by its first bytes, 2 MB, five a day per chat, and only
+  while an order of that visitor waits for payment.
+- **The order page spoke of WhatsApp's 24-hour window** for a website order. It says "in the chat on your
+  website" there now.
+
+**Checked:** 856 backend tests; typecheck, lint, the portal's production build; in a browser the whole way:
+order, account, screenshot, the owner's page, verify, message in the chat, and on a phone width. No new SQL.
+**Not checked:** how the real AI reads "advance de dunga". It should come back as `payment: 'bank'`; the prompt
+was not changed, because a change has to be measured on the live model.
+
+## 2026-12-30 — Website chat: 3,000 messages a month, and extra ones for sale (not deployed)
+
+**Asked:** the allowance is 3,000 **messages**, not chats, so that draining it cannot cost us more; a shop that
+runs out can buy more; the month's messages reset, bought ones carry over.
+
+**Now.** Billing shows the month's website messages, what is left of the bought ones, and "Buy more messages":
+an invoice (1,000 for `WEBSITE_PACK_PRICE_PAISA`, Rs 400) paid by bank transfer and
+confirmed in the console like a plan's. With none left, new messages go to the owner, who can still answer.
+
+- **Counting messages made draining the merchant's problem.** With only the old limits one address could use
+  2,400 an hour (60 new chats, 40 answers each), so a month in about an hour and a quarter, and then the
+  messages the shop had paid for. One address now gets 200 answers a day per shop. Many addresses at once
+  would still get through.
+- **The invoice table is shared with the plans**, which saved a second set of screens, and has one trap: the
+  billing job stops a shop with an unpaid invoice. Without a filter an extra pack nobody paid for would have
+  done that. A test covers it, and fails with the filter removed.
+- **Paying is one database function** (`pay_website_messages`): the invoice turns paid and the messages are
+  added together, or neither happens.
+- **A message is counted before the bot answers, not after**, so a visitor who sends ten at once cannot get
+  ten answers for the last one left.
+
+**Checked:** 846 backend tests; both functions in a scratch Postgres (PGlite), also that browsers cannot call
+them; typecheck, lint, the portal's production build; and in a browser: a shop used its last two messages,
+the third went to the owner, it bought 1,000, a founder marked them paid and they were there.
+
+## 2026-12-30 — Website chat: each website has its own name and products (not deployed)
+
+**Asked:** three websites sharing one catalogue means the bot on a shoe website offers clothes.
+
+**Now.** Settings: a "Name in the chat" per website, "Choose products" and "Try it". Catalog: one view per
+website with a switch per product, "All on" and "All off" (with Undo); the main list says "Only on …" where
+that is so, and a product's own page has the same switches. A new product is sold everywhere until changed.
+
+- **WhatsApp's queries were not touched.** The products a website does not sell are read separately and only
+  for a website chat, so a database without the new column cannot empty the WhatsApp bot's catalogue.
+- **The add-on suggestion reads products on its own**, apart from the catalogue. Without the same filter the
+  shoe website would have sold a cap after a boot. The tests were run with the filter removed: three fail.
+- **"Every website" is stored as null, not as the full list**, so a website added later sells those products
+  at once. The other side of it: a shop that moves a website to a new address (removes one, adds another)
+  must choose its products again.
+- **The test page could only be "the shop"**, so one website's name and products could not be tried before
+  the line was pasted there. It takes `&site=` now, and each website keeps its own chat on it.
+
+**Checked:** 836 backend tests; the new columns in a scratch Postgres (PGlite); typecheck, lint and the
+production build of the portal; in a browser with a clothes and a shoe website against an in-memory backend,
+phone width and dark mode. The model is still the stand-in: no real AI has answered a website chat.
+
+## 2026-12-30 — Website chat: Pro plan, three websites per shop, and proof of where it runs (not deployed)
+
+**Asked:** the website bot belongs to Pro because of the AI cost; up to 3 websites per shop, since many run
+several businesses on one number; merchants see an upgrade message; and the founders still decide who gets
+it, even on Pro. Also: only a paying shop, and only on its own website.
+
+**Now.** A closed shop reads "Upgrade to Pro to use the bot on your website" (on Pro: "Contact Sahulatcart").
+The founders' switch decides alone; Access shows each shop's plan, "Open, but on Basic", "Unpaid" and its
+websites. An unpaid shop has no chat icon. Settings lists the websites with "Working, seen 5 min ago" or
+"Not seen yet", re-read when the merchant comes back to the tab. A new address lands in the founders' inbox.
+
+- **The addresses moved from `merchants.settings` to a table**, `website_sites`, added to 0024 (not applied
+  anywhere yet). The address is the key, so two shops cannot have the same one even at the same moment, and
+  "last seen" can be written on a page view without rewriting the settings somebody may be saving.
+- **With one shop per address, "instagram.com/myshop" became a trap**: the first shop to enter it would have
+  taken instagram.com from everyone. Such hosts are refused with the reason.
+- **Closing a shop by itself when it leaves Pro was considered and left out.** All three plan dialogs offer
+  Undo, which would have brought the plan back but not the bot. The console shows it instead.
+- **Known limit, solved in the entry above:** the websites of one shop shared its products and its name.
+
+**Checked:** 829 backend tests; the migration in a scratch Postgres (PGlite), including the second shop's
+refusal and no access for browsers; typecheck, lint and the production build of the portal; in a browser
+against an in-memory backend, both sides, phone width and dark mode. The unpaid screen was seen with a
+changed answer, not a real unpaid shop.
+
+## 2026-12-30 — Website chat: the merchant is shown where to paste the line (not deployed)
+
+**Asked:** after turning the bot on, the merchant gives the website address and then picks from four
+choices how and where to paste the line, so nobody has to search for it.
+
+**Now.** Settings → Website bot: turn it on (the cursor is in the address box), press Next, pick Shopify,
+WordPress, Wix or "Something else". Each shows the line with Copy, a button that opens the right page of
+that platform, and the steps. "Something else" opens WhatsApp with the line written out for the person who
+made the website. It is `PLACES` and `PasteGuide` in `WebsiteBot.tsx`; the choice is not saved.
+
+- **The button names come from each platform's own help pages, read today**, plus two from elsewhere:
+  `theme.liquid` in the layout folder (Shopify's community, its help page does not name the file) and
+  Code Snippets → Header & Footer → Footer (WPCode's own guide). **Nobody has followed the steps on a real shop yet.**
+- **The demo refused "on" after a refresh.** Not the product: the demo script kept adding `localhost` to
+  the shop's addresses, which `PUT /admin/website-bot` rightly refuses.
+
+**Checked:** typecheck and lint; the whole path in a browser against an in-memory backend, all four choices,
+Copy, phone width, dark mode. No backend code changed. The production build was not run again.
+
+## 2026-12-30 — Website chat, step 2: the on/off buttons and a test page (not deployed)
+
+**Asked:** the founders choose which shops get the on/off button; every other merchant sees it blurred,
+with "Contact Sahulatcart for website bot activation" beside it.
+
+**Now.** Settings → Bot has a "Website bot" row. Locked: a blurred, disabled switch and that line, linked to
+the support page. Open: a working switch, the website address, the line to paste with a Copy button, and
+a link to the test page. In the console, Access lists every shop with a switch each (the shop's own page
+has it too), and a separate "Stop it for every shop" that keeps the list. All four changes are in the audit log.
+
+- **The first version of Access misled at once.** It had one switch for all shops, "on" while no shop was
+  open. Uzair turned that on, went to the shop, and it was still locked: opening a shop was only on the
+  shop's page. A switch that reads "on" and does nothing alone is a wrong control, so the all-shops half is
+  now a stop button, shown only when there is something to stop.
+- **Two shops opened quickly could have lost one:** both writes read the same list. They go through
+  `serialize()` now, one at a time.
+
+- **The blur is only paint.** `PUT /admin/website-bot` refuses a shop that is not open (403
+  `website_bot_locked`), and `PATCH /admin/settings` no longer accepts `websiteChat`, which would have
+  been the way round it.
+- **Opening the first shop ever also turns the all-shops switch on**; after that only that switch does.
+  Without the first half a founder opens a shop and nothing happens; without the second, opening another
+  shop would undo an emergency stop.
+- **`site/chat-test.html`** works for every open shop and is empty without a shop's ID in the address. It is
+  not linked from the site or the sitemap and is `noindex`. It never takes a server from the address: a link
+  to our own domain must not be able to point the chat at somebody else's.
+- **Every merchant sees the locked row as soon as this deploys**, so it also announces the feature.
+
+**Checked:** 8 new tests (823 backend in all), the portal's production build, both sides in a browser against
+an in-memory backend, on a phone width and in dark mode. A shop page that crashed there was the made-up
+shop having no plan; `merchants.plan` is not null in the real database.
+
+## 2026-12-30 — Website chat, step 1: the bot can answer on a shop's own website (off for every shop, not deployed)
+
+**Asked:** the same bot on the merchant's website, connected to Sahulatcart but invisible to merchants
+and buyers until it has been tested, with a switch to turn it on and off.
+
+**Now.** `site/widget.js` is the chat box a shop puts on its site with one line; `backend/src/web-chat/`
+answers it. A visitor is an ordinary customer whose `wa_id` is `web:<hash>`, so their chat, orders,
+stock and alerts are the existing ones. `whatsapp/client.ts` `send()` is the one place the two
+channels part. **Two switches, both off:** `platform_settings.website_chat` (the founders', per shop) and
+`merchants.settings.websiteChat` (the merchant's). There are no buttons for them yet.
+
+- **Migration 0024 must be applied before this deploys** (`conversations.channel`, and the AI counter
+  accepts `web:<merchant id>`). Without it nothing breaks on WhatsApp except that the monthly
+  conversation allowance is not enforced: the count fails and reads as 0. Run in a real Postgres
+  (PGlite, all 24 files): old chats become `whatsapp`, and anon cannot call the function.
+- **Started from a demo that kept chats and shops in memory.** Three things in it had to go: a restart
+  lost every chat; the visitor's id was also their password, and it is shown in the inbox and in logs;
+  and the server made that id, so a lost first answer opened a second chat. Now the browser makes the
+  key and only its hash is stored, which removed the "server no longer knows you" case as well.
+- **Nothing is pushed to the browser.** The chat box reads `messages`, so a picture, buttons or a
+  receipt have to be stored with the message (`raw.web`). Receipt links last an hour, so they are signed
+  again at each read. `raw` is emptied after 30 days: an old chat then shows its text only.
+- **Rules the website needs:** a Pakistani mobile number before the read-back, cash on delivery only (a
+  visitor cannot send the screenshot a bank order waits for), and "stop" is an ordinary message: it
+  used to silence the bot for that visitor for good.
+- **Pictures and receipts go through the portal's `/sb`**, for the networks that never reach
+  supabase.co. The relay now also passes `order-slips`.
+- **Not measured on the live model.** The WhatsApp prompt is word for word the same; the website's
+  differs in three phrases.
+
+**Checked:** 24 new tests through the real server; the 791 existing ones pass unchanged; four rules broken on
+purpose, each caught; a whole order in a browser from another origin, page reload, the owner's reply.
+
+**Left:** the buttons, the inbox and order labels, sizes and colours (saved on no order, on WhatsApp
+either), a receipt on WhatsApp, setup for a shop with no WhatsApp number, the privacy policy.
+
 ## 2026-12-29 — One phone, one shop: sign-up accepted a number another shop already had (not deployed)
 
 **Asked:** Fazal opened a second account with a new email and the phone he had already used, and it

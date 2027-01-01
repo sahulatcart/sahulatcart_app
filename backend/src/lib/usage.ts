@@ -100,7 +100,7 @@ export async function getUsage(db: SupabaseClient, merchantId: string): Promise<
   const cfg = loadConfig();
   const month = periodMonth();
   const [{ data: rows }, { data: m }] = await Promise.all([
-    db.from('message_usage').select('outbound_count, inbound_count, llm_calls, llm_calls_day').eq('merchant_id', merchantId).eq('period_month', month),
+    db.from('message_usage').select('phone_number_id, outbound_count, inbound_count, llm_calls, llm_calls_day').eq('merchant_id', merchantId).eq('period_month', month),
     db.from('merchants').select('settings').eq('id', merchantId).maybeSingle(),
   ]);
   const settings = (m?.settings ?? {}) as { afterFreeQuota?: string; llmDailyCap?: number };
@@ -109,6 +109,7 @@ export async function getUsage(db: SupabaseClient, merchantId: string): Promise<
   let inbound = 0;
   let llmCallsToday = 0;
   for (const r of rows ?? []) {
+    if (String(r.phone_number_id).startsWith('web:')) continue; // the website chat has its own allowance and its own daily AI limit (web-chat/messages.ts)
     outbound += r.outbound_count ?? 0;
     inbound += r.inbound_count ?? 0;
     if (String(r.llm_calls_day) === today) llmCallsToday += r.llm_calls ?? 0;

@@ -3,7 +3,9 @@
 // ask for it. Each has a second test for the day the model misreads the same words: the code
 // still does nothing but ask.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { M, addCap, address, askPrice, buy, convo, db, h, notes, offer, order, placeBank, placeCod, say, shop, stock, tap, toPayment } from '../test-support/flow-harness';
+import { M, WA, ctx, addCap, address, askPrice, buy, convo, db, h, notes, offer, order, placeBank, placeCod, say, shop, stock, tap, toPayment } from '../test-support/flow-harness';
+import type { NormalizedMessage } from '../whatsapp/types';
+import { runOrchestrator } from './orchestrator';
 import { etaLine, markDispatched, markPreparing } from './order-stages';
 import { rejectPayment } from './payment-service';
 
@@ -103,7 +105,7 @@ describe('4. "ok" after the add-on suggestion buys nothing, however often it is 
     addCap();
     db.rows('bank_accounts')[0]!.is_active = false; // COD only: the shop where a second "ok" placed SC-1002
     await toPayment();
-    expect(await say('haan')).toContain('Cap bhi le lein'); // SC-1001 confirmed, then the suggestion
+    expect(await say('haan')).toContain('Cap bhi hai, sirf Rs 300'); // SC-1001 confirmed, then the suggestion
   };
 
   it('two "ok"s place no second order and start none', async () => {
@@ -122,6 +124,140 @@ describe('4. "ok" after the add-on suggestion buys nothing, however often it is 
     expect(db.rows('orders').filter((o) => o.status !== 'draft')).toHaveLength(1);
     expect(await say('haan')).toContain('Order SC-1002 confirm');
   });
+});
+
+describe('an order named by its number', () => {
+  const cancel = { kind: 'order', orderRequest: 'cancel' } as const;
+  /** SC-1001 is placed, and a cap is on the table. */
+  const placedAndLooking = async () => {
+    addCap();
+    db.rows('merchants')[0]!.settings.upsellEnabled = false;
+    await placeCod();
+    await say('cap kitne ki hai', askPrice('cap'));
+  };
+
+  it('is the one that is cancelled, not the one being built, which goes on', async () => {
+    await placedAndLooking();
+    await say('order kar dein', buy);
+    await say('DHA Phase 5 bhej dein', address());
+    expect(await say('SC-1001 cancel kar do', cancel)).toContain('Order SC-1001 cancel kar doon?');
+    expect(await say('haan')).toMatch(/order SC-1001 cancel kar diya hai[^]*Cap x1/);
+    expect(db.rows('orders').map((o) => [o.order_number ?? 'draft', o.status])).toEqual([['SC-1001', 'cancelled'], ['draft', 'draft']]);
+  });
+
+  it('a cancel that names none, with one on its way and one being built, says which it means', async () => {
+    await placedAndLooking();
+    await say('order kar dein', buy);
+    expect(await say('cancel kar do', cancel)).toContain('Naya order, jo abhi place nahi hua, cancel kar doon?');
+  });
+
+  it.each(['SC-1001 cancel kar do', 'mera order cancel kar do'])('"%s" while haggling never moves the price of something else', async (text) => {
+    await placedAndLooking();
+    await say('100 kar dein', offer(100));
+    const at = db.rows('negotiations').at(-1)!.last_bot_offer;
+    expect(await say(text, cancel)).toContain('Order SC-1001 cancel kar doon?');
+    expect(db.rows('negotiations').at(-1)!.last_bot_offer).toBe(at);
+  });
+
+  it('a new address for it does not go to the one being built', async () => {
+    await placedAndLooking();
+    await say('order kar dein', buy);
+    await say('SC-1001 ka pata House 77 DHA Phase 6 kar dein', { kind: 'order', orderRequest: 'change', delivery: { address: 'House 77', area: 'DHA Phase 6' } });
+    expect(convo().status).toBe('human_takeover');
+    expect(notes().at(-1)!.body).toContain('wants to change order SC-1001 (confirmed)');
+    expect(JSON.stringify(convo().context)).not.toContain('House 77');
+  });
+
+  it('is the one that goes to Cash on Delivery, not the newest', async () => {
+    db.rows('merchants')[0]!.settings.upsellEnabled = false;
+    db.rows('products')[0]!.stock = 9;
+    await placeBank();
+    await placeBank();
+    expect(db.rows('orders').map((o) => o.order_number)).toEqual(['SC-1001', 'SC-1002']);
+    expect(await say('SC-1001 ko cod kar dein', { kind: 'order', payment: 'cod', orderRequest: 'change' })).toContain('Order SC-1001 ko Cash on Delivery');
+    await say('haan');
+    expect(db.rows('orders').map((o) => o.payment_method)).toEqual(['cod', 'bank_transfer']);
+  });
+
+  it('cancelled, the other one still waits for its payment, and the chat knows it', async () => {
+    db.rows('products')[0]!.stock = 9;
+    await placeBank();
+    await placeBank();
+    await say('SC-1002 cancel kar do', cancel);
+    expect(await say('haan')).toContain('Aapke order SC-1001 ki payment abhi baqi hai');
+    expect(await say('ok', buy)).toContain('SC-1001 payment ke intezar mein');
+  });
+
+  it('an older one of the same buyer is found too', async () => {
+    await placedAndLooking();
+    db.add('orders', { ...order(), id: 'later', order_number: 'SC-1002', status: 'preparing', placed_at: '2099-01-01T00:00:00Z' });
+    expect(await say('SC-1001 kahan hai', { kind: 'order', orderRequest: 'status' })).toContain('SC-1001 confirm ho chuka');
+  });
+});
+
+describe('an order whose payment screenshot has arrived', () => {
+  it('is cancelled by the merchant, not by a "haan": there may be money to give back', async () => {
+    await placeBank();
+    await say('', {}, 'image');
+    await say('cancel kar do', { kind: 'order', orderRequest: 'cancel' });
+    expect(order().status).toBe('awaiting_payment');
+    expect(convo().status).toBe('human_takeover');
+    expect(notes().at(-1)!.body).toContain('already sent a payment screenshot');
+  });
+
+  it('"stop" leaves it, and all its items, in place', async () => {
+    await placeBank();
+    await say('', {}, 'image');
+    const items = db.rows('order_items').length;
+    await say('stop');
+    expect([order().status, db.rows('order_items').length]).toEqual(['awaiting_payment', items]);
+  });
+});
+
+it('a buyer’s cancel that crosses the merchant’s "preparing" cancels nothing', async () => {
+  await placeCod();
+  await say('cancel kar do', { kind: 'order', orderRequest: 'cancel' });
+  const left = stock();
+  const from = db.from.bind(db);
+  let reads = 0;
+  db.from = ((table: string) => { if (table === 'orders' && ++reads === 3) order().status = 'preparing'; return from(table); }) as typeof db.from;
+  const said = await say('haan');
+  db.from = from as typeof db.from;
+  expect(said).not.toContain('cancel kar diya');
+  expect([order().status, stock(), convo().status]).toEqual(['preparing', left, 'human_takeover']);
+});
+
+it.each([[5, 'draft'], [0, 'confirmed'], [600, 'confirmed']])('a WhatsApp "COD" sent %i seconds before the read-back: %s', async (seconds, status) => {
+  await toPayment();
+  const id = 'in.timed';
+  const at = Math.floor((Date.parse(convo().context.confirm.at) - seconds * 1000) / 1000);
+  await runOrchestrator(db.client, ctx, { waMessageId: id, from: WA, type: 'text', rawType: 'text', text: 'COD', profileName: null, raw: { id, from: WA, type: 'text', timestamp: String(at) } } as NormalizedMessage);
+  expect(order().status).toBe(status);
+});
+
+it('"ok" to the bank details is not a second order', async () => {
+  await placeBank();
+  const reads = h.reads;
+  expect(await say('ok', buy)).toContain('Payment ka screenshot yahan bhej dein');
+  expect(h.reads).toBe(reads);
+  expect(db.rows('orders')).toHaveLength(1);
+  expect(db.rows('negotiations').filter((n) => n.status === 'ongoing')).toHaveLength(0);
+});
+
+it('a corrected address that leaves something missing takes the old order off the table', async () => {
+  await toPayment();
+  db.rows('merchants')[0]!.settings.upsellEnabled = false;
+  convo().context.delivery.area = null; // what the website does with a mobile number that is not one
+  await say('House 9 kar dein', { kind: 'shopping', delivery: { address: 'House 9' } });
+  expect(db.rows('orders')).toHaveLength(0);
+  expect(await say('COD')).not.toContain('confirm ✅');
+  expect(db.rows('orders').filter((o) => o.status !== 'draft')).toHaveLength(0);
+});
+
+it('a status question about a parcel on its way also says when, in the merchant’s words', async () => {
+  await placeCod();
+  Object.assign(order(), { status: 'dispatched', eta_text: '2-3' });
+  expect(await say('mera order kahan hai')).toContain('bhej diya gaya hai.\n\n2-3 din mein pohanch jaye ga.');
 });
 
 describe('5. a question after a quote never moves the price', () => {

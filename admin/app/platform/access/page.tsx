@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, ShieldCheck, UserMinus, UserPlus } from 'lucide-react';
 import AppShell, { EmptyState, PageHead, Pill } from '../../../components/AppShell';
 import SignupSettings from '../../../components/SignupSettings';
+import { WebsiteBotShops } from '../../../components/WebsiteBot';
 import Dialog from '../../../components/Dialog';
 import { api, apiError, apiJson } from '../../../lib/api';
 import { useToast } from '../../../components/Toast';
@@ -68,7 +69,7 @@ export default function PlatformAccess() {
 
   return (
     <AppShell variant="platform">
-      <PageHead title="Access" sub="Who can open this console, and who can create a shop" />
+      <PageHead title="Access" sub="Who can open this console, who gets the website bot, and who can create a shop" />
       <div className="card">
         <div className="card-head"><div><h2 style={{ display: 'flex', alignItems: 'center', gap: 8 }}><ShieldCheck aria-hidden /> Platform admins</h2><div className="desc">They see every shop, its chats and its billing. An invited admin gets the console the first time they sign in with a confirmed email.</div></div></div>
         {admins && admins.length === 0 && <EmptyState icon={ShieldCheck} title="No platform admins" hint="Invite one by email below." />}
@@ -102,6 +103,7 @@ export default function PlatformAccess() {
           <div className="help">They sign in at the usual login with this email; the console appears once that email is confirmed.</div>
         </form>
       </div>
+      <WebsiteBotShops />
       <SignupSettings />
 
       <Dialog open={!!removing} onClose={() => setRemoving(null)} busy={busy} title={`Remove ${removing?.name || removing?.email}?`}

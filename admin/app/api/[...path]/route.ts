@@ -24,7 +24,8 @@ async function proxy(req: NextRequest, ctx: { params: { path: string[] } }): Pro
       headers: { 'content-type': res.headers.get('content-type') || 'application/json' },
     });
   } catch (e) {
-    return new Response(JSON.stringify({ error: { code: 'PROXY', message: (e as Error).message } }), { status: 502, headers: { 'content-type': 'application/json' } });
+    console.error('backend not reached', (e as Error).message);
+    return new Response(JSON.stringify({ error: { code: 'PROXY', message: 'Our server is not answering. Try again in a minute.' } }), { status: 502, headers: { 'content-type': 'application/json' } });
   }
 }
 

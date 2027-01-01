@@ -24,6 +24,16 @@ export function isPakistaniMobile(digits: string | null): digits is string {
   return !!digits && /^923\d{9}$/.test(digits);
 }
 
+/** Urdu and Arabic digits (۰۳۰۰, ٠٣٠٠) as 0300. */
+export const latinDigits = (s: string): string => s.replace(/[\u0660-\u0669\u06F0-\u06F9]/g, (c) => String(c.charCodeAt(0) & 15));
+
+/** The Pakistani mobile number somebody typed: with 0, +92 or neither, in English or Urdu digits. Null when it is not one. */
+export function mobileOf(input: string): string | null {
+  const typed = digitsOnly(latinDigits(input));
+  const digits = phoneDigits(/^3\d{9}$/.test(typed) ? `0${typed}` : typed);
+  return isPakistaniMobile(digits) ? digits : null;
+}
+
 /** True when two numbers in any format are the same number. */
 export function samePhone(a: unknown, b: unknown): boolean {
   const x = phoneDigits(a);

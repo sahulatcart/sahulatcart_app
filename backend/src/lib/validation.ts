@@ -43,9 +43,11 @@ export const invalidSettingsField = firstInvalid({
   deliveryConfigured: bool, // "one charge for everywhere" was chosen on purpose (readiness, P2)
   codEnabled: bool,
   paymentInstructions: (v) => typeof v === 'string' && v.length <= 500, // shown under the bank details
+  websiteAdvanceAbove: optional((v) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 1_000_000_000), // paisa; website orders above it are paid in advance, null: never
   unpaidExpiryHours: (v) => Number.isInteger(v) && (v as number) >= 6 && (v as number) <= 72, // P4: bank orders with no screenshot
   botEnabled: bool,
   upsellEnabled: bool,
+  websiteChat: () => false, // only PUT /admin/website-bot writes it: that route checks the founders' switch
   // The link Meta's signup popup is pre-filled with. Saved tidied by PUT /whatsapp/website; this
   // route only lets an already-tidied link (or null) through.
   website: (v) => v === null || (typeof v === 'string' && normalizeWebsite(v) === v),
@@ -88,3 +90,11 @@ export const invalidZoneField = firstInvalid({
   is_serviceable: bool,
   eta_text: optional((v) => v === '' || (typeof v === 'string' && v.length <= 80)),
 });
+
+export const DEFAULT_UNPAID_EXPIRY_HOURS = 24;
+
+/** The merchant's `settings.unpaidExpiryHours`, 6–72 (validated on write), else the default. */
+export function unpaidExpiryHours(settings: unknown): number {
+  const v = (settings as { unpaidExpiryHours?: unknown } | null)?.unpaidExpiryHours;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 6 && v <= 72 ? v : DEFAULT_UNPAID_EXPIRY_HOURS;
+}

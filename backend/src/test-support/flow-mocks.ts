@@ -21,6 +21,8 @@ export const h = {
   reads: 0,
   /** The last input the read saw: the message, the situation, the facts and the history. */
   input: null as TurnInput | null,
+  /** Runs while the model is "thinking": what somebody else does meanwhile. */
+  onRead: null as (() => void) | null,
   /** When set, the phrasing call "succeeds" with this text (the price-guard tests). */
   composeText: null as string | null,
   /** The media download fails (Meta is down, the id expired). */
@@ -31,7 +33,7 @@ export const h = {
 };
 
 export function resetMocks(): void {
-  Object.assign(h, { sent: [], next: {}, aiDown: false, reads: 0, input: null, composeText: null, mediaDown: false, uploadDown: false, mediaType: 'image/png' });
+  Object.assign(h, { sent: [], next: {}, aiDown: false, reads: 0, input: null, onRead: null, composeText: null, mediaDown: false, uploadDown: false, mediaType: 'image/png' });
 }
 
 const NO_DELIVERY = { name: null, address: null, area: null, city: null, phone: null };
@@ -49,6 +51,7 @@ export function llm(real: LlmModule): LlmModule {
     readTurn: async (input: TurnInput): Promise<TurnRead> => {
       h.reads++;
       h.input = input;
+      h.onRead?.();
       if (h.aiDown) throw down();
       return { ...blankRead(), ...h.next, delivery: { ...NO_DELIVERY, ...(h.next.delivery ?? {}) } };
     },

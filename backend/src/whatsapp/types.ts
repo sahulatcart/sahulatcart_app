@@ -54,6 +54,8 @@ export interface RawStatus {
 
 // Normalized (pure) view the processor works with.
 export interface NormalizedMessage {
+  /** Website only: written before the buyer had seen the bot's last message ("haan" twice in a row). */
+  early?: boolean;
   waMessageId: string;
   from: string;
   type: MessageType;

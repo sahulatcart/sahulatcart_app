@@ -3,17 +3,18 @@
 import type { FastifyRequest } from 'fastify';
 import { authenticate } from './auth';
 
-export type Bucket = 'signup' | 'login' | 'connect' | 'api';
+export type Bucket = 'signup' | 'login' | 'connect' | 'webchat' | 'api';
 
 /** Which limit a route falls under. The webhook and health routes are exempt (see `exempt`). */
 export function bucketFor(url: string): Bucket {
   if (url.startsWith('/api/v1/signup/')) return 'signup';
   if (url === '/api/v1/admin/login') return 'login';
   if (url === '/api/v1/admin/whatsapp/connect') return 'connect';
+  if (url.startsWith('/api/v1/web-chat/')) return 'webchat';
   return 'api';
 }
 
-export const LIMITS: Record<Bucket, number> = { signup: 10, login: 10, connect: 5, api: 300 };
+export const LIMITS: Record<Bucket, number> = { signup: 10, login: 10, connect: 5, webchat: 1200, api: 300 }; // webchat: a mobile network puts many visitors behind one address; each one has limits of their own (web-chat/routes.ts)
 
 /** Meta bursts webhooks and uptime checks poll; neither may be throttled. */
 export const exempt = (url: string): boolean => url.startsWith('/api/v1/webhook/') || url === '/healthz' || url === '/readyz' || url === '/';

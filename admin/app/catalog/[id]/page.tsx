@@ -6,6 +6,7 @@ import AppShell, { BackLink, PageHead } from '../../../components/AppShell';
 import { api, apiError, apiJson } from '../../../lib/api';
 import { fileUrl, numBox } from '../../../lib/format';
 import { useToast } from '../../../components/Toast';
+import { ProductSoldOn } from '../../../components/WebsiteBot';
 
 interface Product {
   id: string; name: string; sku: string | null; description: string | null;
@@ -174,6 +175,7 @@ export default function ProductDetail() {
             <div><div className="t" style={{ fontSize: 14 }}>Active</div><div className="d">The bot can offer and sell this product</div></div>
             <label className="switch"><input type="checkbox" aria-label="Active" checked={p.is_active} onChange={(e) => edit({ is_active: e.target.checked })} /><span className="track" /></label>
           </div>
+          <ProductSoldOn id={p.id} />
         </div>
       </div>
     </AppShell>

@@ -9,8 +9,11 @@ import { NEW_MERCHANT_SETTINGS, signupGate } from '../lib/signup';
 import { computeReadiness } from '../lib/readiness';
 import { startOfTodayKarachi } from '../lib/hours';
 import { cancelOrder, markCodCollected, rejectPayment, verifyPayment, type ActionResult, type Actor } from '../orchestrator/payment-service';
+import { oneSaveAtATime } from '../lib/keyed-queue';
+import { canRead, forgetShops, openFor, viewFor, websiteAccess } from '../web-chat/access';
 import { signedScreenshotUrl } from '../whatsapp/media';
 import { sendText } from '../whatsapp/client';
+import { isWebVisitor } from '../web-chat/channel';
 import { parseCsv } from '../lib/csv';
 import { isTrustedImageUrl, MAX_IMAGE_BYTES, productImageUrl } from '../lib/images';
 import { parsePaisa } from '../lib/money';
@@ -26,7 +29,8 @@ const startOfTodayUtc = (): string => {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())).toISOString();
 };
 
-const badField = (field: string) => ({ error: { code: 'BAD', message: `${field} is missing or invalid` } });
+const FIELD_NAME: Record<string, string> = { websiteAdvanceAbove: 'The amount for advance payment' };
+const badField = (field: string) => ({ error: { code: 'BAD', message: `${FIELD_NAME[field] ?? field} is missing or invalid` } });
 
 export async function adminRoutes(app: FastifyInstance): Promise<void> {
   const db = getServiceClient();
@@ -64,8 +68,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
 
   app.get('/api/v1/admin/me', async (req, reply) => {
     const { merchantId: mid, role, isPlatformAdmin } = req.merchantCtx!;
-    const m = await db.from('merchants').select('id, business_name, status, settings, negotiation_defaults').eq('id', mid).maybeSingle();
-    return reply.send({ merchant: m.data, role, isPlatformAdmin });
+    // `websiteBot` ('open' | 'locked' | 'hidden') decides what the menu and the inbox show of it; unread counts as hidden, never the menu broken.
+    const [m, websiteBot] = await Promise.all([
+      db.from('merchants').select('id, business_name, status, settings, negotiation_defaults').eq('id', mid).maybeSingle(),
+      websiteAccess(db).then((a) => viewFor(a, mid)).catch(() => 'hidden' as const),
+    ]);
+    return reply.send({ merchant: m.data, role, isPlatformAdmin, websiteBot });
   });
 
   // ── Platform-admin: create a merchant + owner user (invite-only) ──
@@ -88,7 +96,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const since = startOfTodayKarachi(); // "today" is the merchant's day, not UTC's (P5)
     const [ordersToday, pending, recent, activeChats, toPrepare, toDispatch, chatsWaiting, qPayments, qChats, qFulfil] = await Promise.all([
       db.from('orders').select('total', { count: 'exact' }).eq('merchant_id', mid).gte('created_at', since).not('order_number', 'is', null),
-      db.from('orders').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('payment_status', 'claimed'),
+      db.from('orders').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('status', 'awaiting_payment').eq('payment_status', 'claimed'), // cancelled since: nothing to check
       db.from('orders').select('id, order_number, status, payment_method, payment_status, total, delivery_name, created_at').eq('merchant_id', mid).not('order_number', 'is', null).order('created_at', { ascending: false }).limit(10),
       db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('status', 'bot_active'),
       // P4 "to do" counts: placed and paid-or-COD orders nobody has started on, and prepared ones not yet sent.
@@ -97,7 +105,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       // Taken-over chats with unread messages: the queue below shows only five, the heading needs them all.
       db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('status', 'human_takeover').gt('unread_count', 0),
       // The "needs you" queue (UI pass 2): the oldest five of each, so the merchant clears what has waited longest.
-      db.from('orders').select('id, order_number, total, delivery_name, created_at').eq('merchant_id', mid).eq('payment_status', 'claimed').order('created_at', { ascending: true }).limit(5),
+      db.from('orders').select('id, order_number, total, delivery_name, created_at').eq('merchant_id', mid).eq('status', 'awaiting_payment').eq('payment_status', 'claimed').order('created_at', { ascending: true }).limit(5),
       db.from('conversations').select('id, last_message_at, unread_count, customers(name, wa_id)').eq('merchant_id', mid).eq('status', 'human_takeover').gt('unread_count', 0).order('last_message_at', { ascending: true }).limit(5),
       db.from('orders').select('id, order_number, status, total, delivery_name, created_at').eq('merchant_id', mid).in('status', ['confirmed', 'paid', 'preparing']).order('created_at', { ascending: true }).limit(5),
     ]);
@@ -118,7 +126,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.get('/api/v1/admin/orders', async (req, reply) => {
     const mid = req.merchantCtx!.merchantId;
     const { status, payment } = req.query as { status?: string; payment?: string };
-    let q = db.from('orders').select('id, order_number, status, payment_method, payment_status, total, delivery_name, delivery_area, created_at').eq('merchant_id', mid).not('order_number', 'is', null).order('created_at', { ascending: false }).limit(100); // drafts were never placed
+    let q = db.from('orders').select('id, order_number, status, payment_method, payment_status, total, delivery_name, delivery_area, created_at, conversations(channel, site)').eq('merchant_id', mid).not('order_number', 'is', null).order('created_at', { ascending: false }).limit(100); // drafts were never placed
     if (status) q = q.eq('status', status);
     if (payment) q = q.eq('payment_status', payment);
     const { data, error } = await q;
@@ -137,7 +145,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     // P4: the stage history drives the stepper on the order page.
     const history = await db.from('order_status_history').select('from_status, to_status, changed_by, note, created_at').eq('order_id', id).order('created_at', { ascending: true });
     // M4: the buyer's 24-hour window decides whether a confirmation is free (free-form) or a paid template.
-    const conv = order.data.conversation_id ? await db.from('conversations').select('window_expires_at').eq('id', order.data.conversation_id).maybeSingle() : null;
+    const conv = order.data.conversation_id ? await db.from('conversations').select('window_expires_at, channel, site').eq('id', order.data.conversation_id).maybeSingle() : null;
     return reply.send({
       order: order.data,
       items: items.data ?? [],
@@ -145,6 +153,8 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       claims: claims.data ?? [],
       history: history.data ?? [],
       windowExpiresAt: conv?.data?.window_expires_at ?? null,
+      website: conv?.data?.channel === 'website', // no window there: the buyer reads it in the chat box
+      site: conv?.data?.site ?? null,
       pendingBuyerNotice: order.data.pending_buyer_notice ?? null,
       noticePricePaisa: loadConfig().META_UTILITY_RATE_PAISA,
     });
@@ -177,16 +187,27 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   app.post('/api/v1/admin/orders/:id/cancel', orderAction(true, (a, id, b) => cancelOrder(db, a, id, reason(b))));
 
   // ── Inbox / Conversations ──
+  /** The newest 50, or `?limit=` up to 500 for "Show older chats". `?channel=whatsapp|website` gives one inbox, with how many chats wait unread in each: visitors of a busy website must not push the WhatsApp buyers off the list. */
   app.get('/api/v1/admin/conversations', async (req, reply) => {
     const mid = req.merchantCtx!.merchantId;
-    const { data } = await db.from('conversations').select('id, status, current_state, last_message_at, unread_count, customers(name, wa_id, wa_opt_in_status, is_blocked)').eq('merchant_id', mid).neq('status', 'closed').order('last_message_at', { ascending: false, nullsFirst: false }).limit(50);
-    return reply.send({ conversations: data ?? [] });
+    const { channel, limit } = req.query as { channel?: string; limit?: string };
+    const newest = Math.min(500, Math.max(50, Math.floor(Number(limit)) || 50));
+    const one = channel === 'whatsapp' || channel === 'website' ? channel : null;
+    let q = db.from('conversations').select('id, status, current_state, last_message_at, unread_count, channel, site, customers(name, wa_id, wa_opt_in_status, is_blocked)').eq('merchant_id', mid).neq('status', 'closed');
+    if (one) q = q.eq('channel', one);
+    const unread = (c: string) => db.from('conversations').select('id', { count: 'exact', head: true }).eq('merchant_id', mid).eq('channel', c).neq('status', 'closed').gt('unread_count', 0);
+    const [list, whatsapp, website] = await Promise.all([
+      q.order('last_message_at', { ascending: false, nullsFirst: false }).limit(newest),
+      one ? unread('whatsapp') : null,
+      one ? unread('website') : null,
+    ]);
+    return reply.send({ conversations: list.data ?? [], ...(one ? { unread: { whatsapp: whatsapp?.count ?? 0, website: website?.count ?? 0 } } : {}) });
   });
 
   app.get('/api/v1/admin/conversations/:id', async (req, reply) => {
     const mid = req.merchantCtx!.merchantId;
     const { id } = req.params as { id: string };
-    const convo = await db.from('conversations').select('id, status, current_state, window_expires_at, customers(id, name, wa_id, wa_opt_in_status, wa_opt_in_at, is_blocked)').eq('id', id).eq('merchant_id', mid).maybeSingle();
+    const convo = await db.from('conversations').select('id, status, current_state, window_expires_at, channel, site, customers(id, name, wa_id, wa_opt_in_status, wa_opt_in_at, is_blocked)').eq('id', id).eq('merchant_id', mid).maybeSingle();
     if (!convo.data) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'conversation not found' } });
     // P8: the NEWEST 200, returned oldest-first for the chat view (a long chat used to show its first 200 and nothing since).
     const messages = await db.from('messages').select('direction, sender, type, body, status, created_at').eq('conversation_id', id).order('created_at', { ascending: false }).limit(200);
@@ -215,6 +236,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const saved = context.resume_state as string | undefined;
     const resume = saved && saved !== 'greeting' ? saved : 'browsing';
     delete context.resume_state;
+    // What the bot had asked before the merchant took over is old: a "haan" to the merchant's own offer must not place the order at the bot's price. It reads the order back again.
+    delete context.confirm;
+    context.releasedAt = new Date().toISOString(); // a website visitor's answers of the day are counted from here
     await db.from('conversations').update({ status: 'bot_active', current_state: resume, context }).eq('id', id);
     return reply.send({ ok: true });
   });
@@ -224,18 +248,23 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const { id } = req.params as { id: string };
     const text = (req.body as { text?: string })?.text?.trim();
     if (!text) return reply.code(400).send({ error: { code: 'BAD', message: 'text required' } });
-    const convo = await db.from('conversations').select('whatsapp_number_id, merchant_id, window_expires_at, customers(wa_id)').eq('id', id).single();
+    const convo = await db.from('conversations').select('whatsapp_number_id, merchant_id, window_expires_at, site, customers(wa_id)').eq('id', id).single();
     if (convo.data?.merchant_id !== mid) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'not found' } });
+    const waId = (convo.data?.customers as { wa_id?: string } | null)?.wa_id;
+    const website = !!waId && isWebVisitor(waId); // no WhatsApp number and no 24-hour window: it shows in the chat box
     // WhatsApp refuses free-form messages 24h after the buyer's last one — say so instead of failing silently.
-    if (convo.data.window_expires_at && new Date(convo.data.window_expires_at).getTime() <= Date.now()) {
+    if (!website && convo.data.window_expires_at && new Date(convo.data.window_expires_at).getTime() <= Date.now()) {
       return reply.code(409).send({ error: { code: 'WINDOW_CLOSED', message: 'The buyer last messaged over 24 hours ago, so WhatsApp blocks replies until they message again. Call them instead.' } });
     }
-    const waId = (convo.data?.customers as { wa_id?: string } | null)?.wa_id;
+    if (website && !(await canRead(db, mid, convo.data.site))) {
+      return reply.code(409).send({ error: { code: 'WEBSITE_OFF', message: `The chat on that website is off, so the customer would not see your reply. ${openFor(await websiteAccess(db), mid) ? 'Turn it on in Settings, or call them.' : 'If they gave a phone number, call them.'}` } });
+    }
     const num = convo.data?.whatsapp_number_id ? await db.from('whatsapp_numbers').select('phone_number_id').eq('id', convo.data.whatsapp_number_id).single() : { data: null };
-    const phoneNumberId = num.data?.phone_number_id ?? (await db.from('whatsapp_numbers').select('phone_number_id').eq('merchant_id', mid).limit(1).maybeSingle()).data?.phone_number_id;
+    const phoneNumberId = website ? 'website' : num.data?.phone_number_id ?? (await db.from('whatsapp_numbers').select('phone_number_id').eq('merchant_id', mid).limit(1).maybeSingle()).data?.phone_number_id;
     if (!waId || !phoneNumberId) return reply.code(400).send({ error: { code: 'NO_CHANNEL', message: 'cannot reach customer' } });
     const sent = await sendText(phoneNumberId, waId, text);
-    await db.from('messages').insert({ conversation_id: id, merchant_id: mid, direction: 'outbound', sender: 'agent', type: 'text', body: text, wa_message_id: sent.waMessageId, status: sent.waMessageId ? 'sent' : 'queued' });
+    const saved = await db.from('messages').insert({ conversation_id: id, merchant_id: mid, direction: 'outbound', sender: 'agent', type: 'text', body: text, wa_message_id: sent.waMessageId, status: sent.waMessageId ? 'sent' : 'queued' });
+    if (saved.error && website) return reply.code(500).send({ error: { code: 'DB', message: 'Your reply was not saved, so the customer did not get it. Send it again.' } });
     await db.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', id);
     return reply.send({ ok: true, delivered: !!sent.waMessageId });
   });
@@ -475,7 +504,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     return reply.send({ ...m.data, bankAccounts: banks?.data ?? [], deliveryZones: zones.data ?? [], readiness });
   });
 
-  app.patch('/api/v1/admin/settings', async (req, reply) => {
+  app.patch('/api/v1/admin/settings', oneSaveAtATime(async (req: FastifyRequest, reply: FastifyReply) => {
     if (!isManager(req.merchantCtx!)) return forbid(reply);
     const mid = req.merchantCtx!.merchantId;
     const b = (req.body ?? {}) as { businessName?: string; negotiationDefaults?: Record<string, unknown>; settings?: Record<string, unknown>; botPersona?: Record<string, unknown> };
@@ -503,8 +532,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     if (b.botPersona) patch.bot_persona = { ...(cur.data?.bot_persona ?? {}), ...b.botPersona };
     const { error } = await db.from('merchants').update(patch).eq('id', mid);
     if (error) return reply.code(400).send({ error: { code: 'DB', message: error.message } });
+    forgetShops(); // the bot switched off is off on the website at once
     return reply.send({ ok: true });
-  });
+  }));
 
   // ── Bank accounts (owner/manager only) ──
   app.post('/api/v1/admin/bank-accounts', async (req, reply) => {

@@ -35,7 +35,7 @@ export type ReplySpec =
  */
 export const TEMPLATE_ONLY_KINDS = [
   'bank_await', 'payment_received', 'handoff',
-  'clarify', 'not_found', 'choose_product', 'out_of_stock', 'limited_stock', 'order_status',
+  'clarify', 'not_found', 'choose_product', 'out_of_stock', 'limited_stock', 'order_status', 'upsell',
 ] as const;
 /** The reply kinds that actually go to the LLM. */
 export type ComposedSpec = Exclude<ReplySpec, { kind: (typeof TEMPLATE_ONLY_KINDS)[number] }>;
@@ -51,6 +51,7 @@ export interface ComposeContext {
   style?: BotStyle;
   language: Lang;
   history?: string[]; // P8.5: the last 12 lines of the chat, "Customer: …" / "Bot: …", for understanding only
+  website?: boolean; // the chat is on the shop's website, not on WhatsApp
 }
 
 export interface DeliveryDetails {
@@ -103,6 +104,7 @@ export interface TurnInput {
   /** The code's own account of the chat: product in focus, cart, what it is waiting for, the buyer's order. */
   situation: string;
   history?: string[];
+  website?: boolean;
 }
 
 export class LlmUnavailableError extends Error {}

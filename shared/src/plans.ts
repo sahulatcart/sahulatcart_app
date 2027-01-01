@@ -14,6 +14,17 @@ export const PLANS: Record<Plan, { label: string; conversations: number; trialDa
   pro: { label: 'Pro', conversations: 5000, trialDays: 0, trialMessages: 0 },
 };
 
+/**
+ * Website messages a shop gets each month, counted apart from WhatsApp (the owner's decision, 2026-12-30;
+ * it was 3,000 chats for a day). One message is one a visitor wrote and the bot answered, because each of
+ * those is what the AI costs. The month's messages end with the month; bought ones stay until used.
+ */
+export const WEBSITE_MESSAGES_PER_MONTH = 3000;
+/** Extra messages are sold in packs of this many; the price is WEBSITE_PACK_PRICE_PAISA in the backend's config. */
+export const WEBSITE_PACK_MESSAGES = 1000;
+/** Websites one shop may run the bot on (the owner's decision, 2026-12-30). They share its catalogue and its chats. */
+export const WEBSITES_PER_SHOP = 3;
+
 export const SubscriptionStatus = ['trial', 'active', 'past_due', 'expired'] as const;
 export type SubscriptionStatus = (typeof SubscriptionStatus)[number];
 

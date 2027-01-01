@@ -56,6 +56,11 @@ describe('what became of a chat', () => {
     expect(r.chats).toMatchObject({ quiet: 1, open: 1 });
   });
 
+  it('leaves out a chat the merchant has because of a problem: no sale was lost there', () => {
+    const r = report([], [chat({ id: 'c1', status: 'human_takeover', current_state: 'handoff', context: { support: true } }), chat({ id: 'c2', status: 'human_takeover', current_state: 'handoff', context: {} })]);
+    expect(r.chats).toMatchObject({ decided: 1, lost: 1, lostWhy: { handedOver: 1, cancelled: 0 } });
+  });
+
   it('leaves out a chat where nobody asked about buying, and talk about an older order', () => {
     const r = report([], [chat({ id: 'c1', current_state: 'greeting', last_message_at: ago(50) }), chat({ id: 'c2', current_state: 'completed', last_message_at: ago(50) })]);
     expect(r.chats).toMatchObject({ decided: 0, open: 0 });

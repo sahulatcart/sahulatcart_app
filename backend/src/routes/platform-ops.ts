@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { getServiceClient } from '../lib/supabase';
 import { forgetLogins, requirePlatformAdmin } from '../lib/auth';
 import { _resetSignupGateCache, signupGate } from '../lib/signup';
+import { isUnpaid, type Subscription } from '../lib/billing';
+import { changeWebsiteAccess, websiteAccess } from '../web-chat/access';
 
 /**
  * /api/v1/platform/* — the founders' panel beyond the shop list (docs/launch/PLATFORM-PANEL-FAZAL.md).
@@ -147,5 +149,53 @@ export async function platformOpsRoutes(app: FastifyInstance): Promise<void> {
     // The count, never the list: the same rule as /api/v1/config.
     await db.from('audit_log').insert({ merchant_id: null, actor: 'platform', user_id: by, action: 'signup_settings_changed', entity: 'platform_settings', entity_id: null, diff: { open: body.open, count: allowlist.length } });
     return reply.send({ ok: true, open: body.open, count: allowlist.length });
+  });
+
+  // ── The website bot: which shops may use it, and one stop for all of them ──
+  /** Every shop, with what decides whether to open it: its plan, whether it has paid, and where the bot runs. The founders' switch beats the plan both ways. */
+  app.get('/api/v1/platform/website-bot', async (_req, reply) => {
+    const [{ on, shops, announced, saved }, all, subs, sites] = await Promise.all([
+      websiteAccess(db),
+      db.from('merchants').select('id, business_name, plan').order('business_name'),
+      db.from('subscriptions').select('merchant_id, plan, status'),
+      db.from('website_sites').select('host, merchant_id, last_seen_at').order('created_at', { ascending: true }),
+    ]);
+    if (all.error || subs.error || sites.error) return reply.code(500).send({ error: { code: 'DB', message: 'could not read the shops, try again' } });
+    return reply.send({ on: on || !saved, announced, shops: all.data.map((m) => {
+      const sub = (subs.data as (Pick<Subscription, 'plan' | 'status'> & { merchant_id: string })[]).find((s) => s.merchant_id === m.id) ?? null;
+      return { id: m.id, name: m.business_name, open: shops.includes(m.id), plan: sub?.plan ?? m.plan, unpaid: isUnpaid(sub), sites: sites.data.filter((s) => s.merchant_id === m.id).map((s) => ({ host: s.host, seenAt: s.last_seen_at })) };
+    }) });
+  });
+
+  /**
+   * `on` off silences the website bot of every shop at once; the list of shops is kept for when it is on again.
+   * `announced` shows it, blurred, to the shops that do not have it. Off: only the opened shops know it exists.
+   */
+  app.put('/api/v1/platform/website-bot', async (req, reply) => {
+    const { on, announced } = (req.body ?? {}) as { on?: unknown; announced?: unknown };
+    const by = req.platformCtx!.authUserId;
+    const [change, action] = typeof on === 'boolean' ? [{ on }, on ? 'website_bot_on' : 'website_bot_off'] as const
+      : typeof announced === 'boolean' ? [{ announced }, announced ? 'website_bot_announced' : 'website_bot_hidden'] as const
+      : [null, null] as const;
+    if (!change) return reply.code(400).send(bad('on or announced must be true or false'));
+    await changeWebsiteAccess(db, by, () => change);
+    await db.from('audit_log').insert({ merchant_id: null, actor: 'platform', user_id: by, action, entity: 'platform_settings', entity_id: null, diff: {} });
+    return reply.send({ ok: true, ...change });
+  });
+
+  app.put('/api/v1/platform/merchants/:id/website-bot', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { open } = (req.body ?? {}) as { open?: unknown };
+    if (typeof open !== 'boolean') return reply.code(400).send(bad('open must be true or false'));
+    const { data: m } = await db.from('merchants').select('id').eq('id', id).maybeSingle();
+    if (!m) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'merchant not found' } });
+    const by = req.platformCtx!.authUserId;
+    // Opening the first shop ever also switches it on; after that only the switch above does.
+    await changeWebsiteAccess(db, by, (now) => {
+      const others = now.shops.filter((s) => s !== id);
+      return { on: now.on || !now.saved, shops: open ? [...others, id] : others };
+    });
+    await db.from('audit_log').insert({ merchant_id: id, actor: 'platform', user_id: by, action: open ? 'website_bot_opened' : 'website_bot_closed', entity: 'merchant', entity_id: id, diff: {} });
+    return reply.send({ ok: true, open });
   });
 }

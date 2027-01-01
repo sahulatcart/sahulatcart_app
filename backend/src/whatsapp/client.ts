@@ -3,6 +3,7 @@ import { getServiceClient } from '../lib/supabase';
 import { lookupToken, markTokenInvalid } from './credentials';
 import { graphUrl } from './meta-graph';
 import { bumpUsage } from '../lib/usage';
+import { isWebVisitor, sendToWebsite } from '../web-chat/channel';
 
 /**
  * WhatsApp Cloud API sender. Every message goes out with the credentials of the number it is
@@ -12,11 +13,16 @@ export interface SendResult {
   waMessageId: string | null;
   /** Meta's numeric error code, or a local reason when nothing was sent. */
   errorCode?: number | string;
+  /** Website chat only: what to store with the message, because the chat box reads it back from there. */
+  raw?: Record<string, unknown>;
 }
 
 const META_TOKEN_INVALID = 190;
 
 async function send(phoneNumberId: string, to: string, payload: Record<string, unknown>, what: string): Promise<SendResult> {
+  // The one place every bot message passes: a website visitor gets theirs in the chat box, uncounted and free.
+  if (isWebVisitor(to)) return sendToWebsite(payload);
+
   const db = getServiceClient();
   const creds = await lookupToken(db, phoneNumberId);
   if (!creds.token) {

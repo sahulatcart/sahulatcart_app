@@ -6,7 +6,7 @@ const ALLOWED: [methods: string[], path: RegExp][] = [
   [['POST'], /^\/auth\/v1\/(token|signup|recover|verify|logout)$/],
   [['GET', 'PUT'], /^\/auth\/v1\/user$/],
   // No "%" in a file path: an encoded slash could climb out of the bucket.
-  [['GET'], /^\/storage\/v1\/object\/(public\/product-images|sign\/payment-screenshots)\/[\w./-]+$/],
+  [['GET'], /^\/storage\/v1\/object\/(public\/product-images|sign\/(payment-screenshots|order-slips))\/[\w./-]+$/],
 ];
 const SEND = ['apikey', 'authorization', 'content-type', 'x-client-info', 'x-supabase-api-version'];
 // Without x-supabase-api-version the client cannot read Supabase's error codes ("email_not_confirmed").

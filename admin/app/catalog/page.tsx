@@ -8,6 +8,7 @@ import { api, apiError, apiJson } from '../../lib/api';
 import { fileUrl, numBox } from '../../lib/format';
 import { useToast } from '../../components/Toast';
 import Dialog, { ConfirmDialog } from '../../components/Dialog';
+import { SiteProducts, useSoldOn } from '../../components/WebsiteBot';
 
 interface P { id: string; name: string; price: number; stock: number | null; is_active: boolean; negotiable: boolean; max_discount_pct: number | null; min_price: number | null; thumbnailUrl?: string | null }
 
@@ -30,8 +31,13 @@ export default function Catalog() {
   const [details, setDetails] = useState<{ description: string; sku: string; negotiable: boolean; maxOff: string; minPrice: string } | null>(null);
   const [creating, setCreating] = useState(false);
 
-  const load = () => apiJson<{ products: P[] }>('/api/v1/admin/products').then((r) => setProducts(r.products)).catch(() => setProducts([]));
+  const load = () => apiJson<{ products: P[] }>('/api/v1/admin/products').then((r) => setProducts(r.products)).catch(() => undefined); // not "no products": the line above the page says that the server was not reached
   useEffect(() => { load(); }, []);
+  // One of the shop's websites, or null for the catalog itself. "Choose products" in Settings opens it with ?site=.
+  const sold = useSoldOn();
+  const [view, setView] = useState<string | null>(null);
+  useEffect(() => { setView(new URLSearchParams(window.location.search).get('site')); }, []);
+  const site = sold.hosts.find((h) => h === view);
 
   const edit = (id: string, patch: Partial<P>) => setProducts((ps) => (ps ?? []).map((p) => (p.id === id ? { ...p, ...patch } : p)));
   async function save(p: P) {
@@ -43,9 +49,10 @@ export default function Catalog() {
   // P5: a deleted product is hidden, never removed (orders reference it).
   async function remove(p: P) {
     setDel(null);
+    const before = products;
     setProducts((ps) => (ps ?? []).filter((x) => x.id !== p.id)); // optimistic: the row goes now
     const r = await api(`/api/v1/admin/products/${p.id}`, { method: 'DELETE' });
-    if (r.ok) toast('Product deleted', 'info'); else { toast(await apiError(r), 'error'); load(); }
+    if (r.ok) toast('Product deleted', 'info'); else { setProducts(before); toast(await apiError(r), 'error'); }
   }
   function add(e: React.FormEvent) {
     e.preventDefault();
@@ -105,7 +112,13 @@ export default function Catalog() {
         </div>
       </form>
 
-      <div className="card">
+      {sold.hosts.length > 0 && (
+        <div className="row gap-1 mb-2" role="group" aria-label="Show products of">
+          <button type="button" className="chip" aria-pressed={!site} onClick={() => setView(null)}>All products</button>
+          {sold.hosts.map((h) => <button key={h} type="button" className="chip" aria-pressed={site === h} onClick={() => setView(h)}>{h}</button>)}
+        </div>
+      )}
+      {site && products?.length ? <SiteProducts key={site} host={site} products={products.filter((p) => p.is_active)} sold={sold} /> : <div className="card">
         {products && products.length === 0 ? (
           <EmptyState icon={Package} title="No products yet" hint={META_SYNC ? 'Add one above, import a CSV (Shopify exports work too), or sync from your Meta catalog.' : 'Add one above, or import a CSV (Shopify exports work too).'} />
         ) : (
@@ -123,6 +136,7 @@ export default function Catalog() {
                           : <span className="thumb" aria-hidden><Package /></span>}
                         {p.name}
                       </Link>
+                      {sold.where(p.id) && <span className="hint block">{sold.where(p.id)}</span>}
                     </td>
                     <td><input aria-label={`${p.name} price in rupees`} type="number" min="0" step="any" value={numBox(p.price / 100)} onChange={(e) => edit(p.id, { price: paisa(e.target.value) })} className="mini num" /></td>
                     <td><input aria-label={`${p.name} stock`} type="number" min="0" placeholder="∞" value={p.stock ?? ''} onChange={(e) => edit(p.id, { stock: e.target.value === '' ? null : Number(e.target.value) })} className="xs num" /></td>
@@ -141,7 +155,7 @@ export default function Catalog() {
         <div className="card-foot hint block">
           <strong className="ink-2">Max % off</strong> is the deepest discount the bot may give; <strong className="ink-2">Min price</strong> is an absolute floor and wins over %. Open a product to add photos, description and attributes. CSV import also understands Shopify product exports.
         </div>
-      </div>
+      </div>}
       <Dialog open={!!details} onClose={() => setDetails(null)} title={`Add ${adding.name || 'product'}`} busy={creating}
         actions={<button type="button" className="btn" onClick={create} disabled={creating}>{creating ? <Loader2 className="spin" aria-hidden /> : <Plus aria-hidden />} Add product</button>}>
         {details && (

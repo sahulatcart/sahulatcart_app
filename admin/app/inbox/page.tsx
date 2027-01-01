@@ -1,34 +1,62 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Ban, Bot, Hand, MessagesSquare, Send, Undo2, UserRound } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Ban, Bot, Globe, Hand, MessagesSquare, Send, Undo2, UserRound } from 'lucide-react';
 import AppShell, { EmptyState, PageHead, humanize } from '../../components/AppShell';
 import { api, apiError, apiJson, dt } from '../../lib/api';
 import { useToast } from '../../components/Toast';
+import { WebsiteBotLocked, type WebsiteView } from '../../components/WebsiteBotLocked';
 import { ConfirmDialog } from '../../components/Dialog';
 import { ago, phone } from '../../lib/format';
 
 interface Customer { id: string; name: string | null; wa_id: string; wa_opt_in_status: 'unknown' | 'in' | 'out'; wa_opt_in_at: string | null; is_blocked: boolean }
-interface Convo { id: string; status: string; current_state: string; last_message_at: string; unread_count: number; customers: Pick<Customer, 'name' | 'wa_id' | 'wa_opt_in_status' | 'is_blocked'> | null }
+interface Convo { id: string; status: string; current_state: string; last_message_at: string; unread_count: number; channel?: string; site?: string | null; customers: Pick<Customer, 'name' | 'wa_id' | 'wa_opt_in_status' | 'is_blocked'> | null }
 interface Msg { direction: string; sender: string; body: string; status: string; created_at: string }
-interface Detail { conversation: { id: string; status: string; window_expires_at: string | null; customers: Customer | null }; messages: Msg[] }
+interface Detail { conversation: { id: string; status: string; window_expires_at: string | null; channel?: string; site?: string | null; customers: Customer | null }; messages: Msg[] }
 
+/** Made-up chats, for the blurred website list of a shop that does not have the website bot. */
+const EXAMPLE = [['Ahmed', 'Bot · Completed · 4 min ago'], ['Website visitor', 'Bot · Negotiating · 12 min ago'], ['Sana', 'Bot · Completed · 1 h ago'], ['Bilal', 'You · Handoff · 2 h ago'], ['Website visitor', 'Bot · Browsing · 3 h ago'], ['Hina', 'Bot · Completed · 5 h ago'], ['Usman', 'Bot · Completed · 8 h ago']] as const;
+/** WhatsApp and website chats are two lists: a busy website would push the WhatsApp buyers off one. Tabs only where the website bot is shown. */
+type Channel = 'whatsapp' | 'website';
+const CHANNELS: { id: Channel; label: string }[] = [{ id: 'whatsapp', label: 'WhatsApp' }, { id: 'website', label: 'Website' }];
 const initials = (s: string) => (s || '?').trim().slice(0, 1).toUpperCase();
 
 export default function Inbox() {
   const toast = useToast();
   const [convos, setConvos] = useState<Convo[] | null>(null);
+  const [channel, setChannel] = useState<Channel>('whatsapp');
+  const [view, setView] = useState<WebsiteView>('hidden');
+  const [tabs, setTabs] = useState(false);
+  const [waiting, setWaiting] = useState<Record<Channel, number>>({ whatsapp: 0, website: 0 });
   const [sel, setSel] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
-  const [text, setText] = useState('');
+  // One per chat: a reply that was started for one customer must not wait in the next one's box.
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const text = (sel && drafts[sel]) || '';
+  const setText = (v: string) => { if (sel) setDrafts((x) => ({ ...x, [sel]: v })); };
   const [busy, setBusy] = useState(false);
   const msgRef = useRef<HTMLDivElement>(null);
 
-  const loadConvos = useCallback(() => { apiJson<{ conversations: Convo[] }>('/api/v1/admin/conversations').then((r) => setConvos(r.conversations)).catch(() => {}); }, []);
+  const wanted = useRef<Channel>(channel);
+  wanted.current = channel;
+  const [limit, setLimit] = useState(50);
+  const loadConvos = useCallback(() => {
+    apiJson<{ conversations: Convo[]; unread?: Record<Channel, number> }>(`/api/v1/admin/conversations?channel=${channel}&limit=${limit}`).then((r) => {
+      if (wanted.current !== channel) return; // the answer for the other tab, late
+      setConvos(r.conversations);
+      if (r.unread) setWaiting(r.unread);
+    }).catch(() => {});
+  }, [channel, limit]);
+  useEffect(() => { apiJson<{ websiteBot?: WebsiteView }>('/api/v1/admin/me').then((r) => { const v = r.websiteBot ?? 'hidden'; setView(v); if (v !== 'hidden') setTabs(true); }).catch(() => {}); }, []);
+  const pick = (c: Channel) => { if (c === channel) return; setChannel(c); setLimit(50); setConvos(null); setSel(null); setDetail(null); };
   const loadDetail = useCallback((id: string) => { apiJson<Detail>(`/api/v1/admin/conversations/${id}`).then(setDetail).catch(() => {}); }, []);
   useEffect(() => { loadConvos(); const t = setInterval(loadConvos, 5000); return () => clearInterval(t); }, [loadConvos]);
   // A link from the dashboard queue opens its chat. Read once on mount; useSearchParams would need a Suspense boundary.
   useEffect(() => { const c = new URLSearchParams(window.location.search).get('c'); if (c) { setDetail(null); setSel(c); } }, []);
-  useEffect(() => { if (!sel) return; loadDetail(sel); const t = setInterval(() => loadDetail(sel), 4000); return () => clearInterval(t); }, [sel, loadDetail]);
+  useEffect(() => { if (!sel) return; loadDetail(sel); const t = setInterval(() => { if (!document.hidden) loadDetail(sel); }, 4000); /* reading marks as read, so not while nobody looks */ return () => clearInterval(t); }, [sel, loadDetail]);
+  // A chat opened by a link may be of the other list. A shop whose website bot was closed keeps its old website chats: they show their tab too.
+  const of = detail?.conversation.channel;
+  useEffect(() => { if (of === 'website') { setTabs(true); setChannel('website'); } }, [of]);
+  useEffect(() => { if (waiting.website > 0) setTabs(true); }, [waiting.website]);
   // Scroll the messages container itself (NOT scrollIntoView, which would scroll the whole page).
   useEffect(() => { if (msgRef.current) msgRef.current.scrollTop = msgRef.current.scrollHeight; }, [detail?.messages.length, sel]);
 
@@ -47,9 +75,12 @@ export default function Inbox() {
     if (!c || !sel) return;
     setConfirmBlock(false);
     setBusy(true);
+    const before = detail;
     setDetail((x) => x && x.conversation.customers ? { ...x, conversation: { ...x.conversation, customers: { ...x.conversation.customers, is_blocked: blocked } } } : x); // optimistic
     const r = await api(`/api/v1/admin/customers/${c.id}/${blocked ? 'block' : 'unblock'}`, { method: 'POST' });
-    setBusy(false); loadDetail(sel); loadConvos();
+    setBusy(false);
+    if (!r.ok) setDetail(before);
+    loadDetail(sel); loadConvos();
     if (!r.ok) toast(await apiError(r), 'error');
     else toast(blocked ? 'Customer blocked' : 'Customer unblocked', 'info', { label: 'Undo', onClick: () => setBlocked(!blocked) });
   }
@@ -57,20 +88,42 @@ export default function Inbox() {
   const open = (id: string) => { setDetail(null); setSel(id); };
   const shown = detail && detail.conversation.id === sel ? detail : null;
   const takenOver = shown?.conversation.status === 'human_takeover';
-  // WhatsApp refuses free-form replies 24h after the buyer's last message.
+  const onWebsite = shown?.conversation.channel === 'website';
+  // WhatsApp refuses free-form replies 24h after the buyer's last message. A website chat has no such limit.
   const expires = shown?.conversation.window_expires_at;
-  const windowClosed = !!expires && new Date(expires).getTime() <= Date.now();
+  const windowClosed = !onWebsite && !!expires && new Date(expires).getTime() <= Date.now();
   const canType = takenOver && !windowClosed;
   const [quotaUsed, setQuotaUsed] = useState(false);
   useEffect(() => { apiJson<{ outbound: number; freeQuota: number }>('/api/v1/admin/usage').then((u) => setQuotaUsed(u.outbound >= u.freeQuota)).catch(() => {}); }, []);
   const name = shown?.conversation.customers?.name || phone(shown?.conversation.customers?.wa_id);
   const cust = shown?.conversation.customers ?? null;
-  const optState = !cust ? '' : cust.is_blocked ? 'Blocked' : cust.wa_opt_in_status === 'out' ? `Opted out ${cust.wa_opt_in_at ? dt(cust.wa_opt_in_at) : ''}` : cust.wa_opt_in_status === 'in' ? `Opted in ${cust.wa_opt_in_at ? dt(cust.wa_opt_in_at) : ''}` : 'Opt-in unknown';
+  const optState = !cust ? '' : onWebsite ? `On ${shown?.conversation.site ?? 'your website'}` : cust.is_blocked ? 'Blocked' : cust.wa_opt_in_status === 'out' ? `Opted out ${cust.wa_opt_in_at ? dt(cust.wa_opt_in_at) : ''}` : cust.wa_opt_in_status === 'in' ? `Opted in ${cust.wa_opt_in_at ? dt(cust.wa_opt_in_at) : ''}` : 'Opt-in unknown';
 
   return (
     <AppShell>
-      <PageHead title="Inbox" sub="Every WhatsApp chat. Take over any of them — the bot pauses while you reply." />
-      <div className={`card inbox ${sel ? 'has-sel' : ''}`}>
+      <PageHead title="Inbox" sub="Every chat with your customers. Take over any of them — the bot pauses while you reply." />
+      {tabs && (
+        <div className="row gap-1 mb-2" role="group" aria-label="Which chats">
+          {CHANNELS.map((c) => (
+            <button key={c.id} type="button" className="chip" aria-pressed={channel === c.id} onClick={() => pick(c.id)}>
+              {c.id === 'website' ? <Globe aria-hidden /> : <MessagesSquare aria-hidden />} {c.label}{waiting[c.id] > 0 && <span className="n" aria-label={`${waiting[c.id]} waiting`}>{waiting[c.id]}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      {/* A shop that had the bot before keeps its old website chats: then the list itself is shown. */}
+      {channel === 'website' && view === 'locked' && convos?.length === 0 && !sel ? (
+        <WebsiteBotLocked>
+          <div className="card inbox">
+            <div className="convo-list">
+              {EXAMPLE.map(([who, meta], i) => (
+                <div key={i} className="convo"><div className="avatar">{initials(who)}</div><div className="fill"><span className="who">{who}</span><div className="meta">{meta}</div><div className="meta"><Globe aria-hidden /> your-shop.pk</div></div></div>
+              ))}
+            </div>
+            <div className="chat" />
+          </div>
+        </WebsiteBotLocked>
+      ) : <div className={`card inbox ${sel ? 'has-sel' : ''}`}>
         {/* Conversation list */}
         <div className="convo-list" role="list" aria-label="Conversations">
           {(convos ?? []).map((c) => {
@@ -90,11 +143,13 @@ export default function Inbox() {
                     <span aria-hidden>·</span><span>{humanize(c.current_state)}</span>
                     <span aria-hidden>·</span><span>{ago(c.last_message_at)}</span>
                   </div>
+                  {c.channel === 'website' && <div className="meta"><Globe aria-hidden /> <span>{c.site ?? 'Website'}</span></div>}
                 </div>
               </button>
             );
           })}
-          {convos && convos.length === 0 && <EmptyState icon={MessagesSquare} title="No chats yet" hint="Conversations appear here when customers message your WhatsApp number." />}
+          {convos && convos.length === 0 && <EmptyState icon={MessagesSquare} title="No chats yet" hint={channel === 'website' ? 'Chats appear here when visitors write on your website.' : 'Conversations appear here when customers message your WhatsApp number.'} />}
+          {convos && convos.length >= limit && limit < 500 && <button type="button" className="btn subtle w-full" onClick={() => setLimit(limit + 50)}>Show older chats</button>}
           {!convos && [0, 1, 2, 3].map((i) => <div key={i} style={{ padding: '14px 16px' }}><div className="skeleton" style={{ height: 36 }} /></div>)}
         </div>
 
@@ -152,13 +207,13 @@ export default function Inbox() {
               <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
                 <label htmlFor="reply" className="sr-only">Reply</label>
                 <input id="reply" className="fill" placeholder={canType ? 'Type a reply…' : windowClosed ? 'Replies are blocked for now' : 'Take over to reply yourself'} value={text} onChange={(e) => setText(e.target.value)} disabled={!canType} />
-                {quotaUsed && canType && <span className="pill warning" title="The free 1,000 messages for this month are used; Meta charges for this one">paid</span>}
-                <button className="btn icon-btn" disabled={!canType || !text.trim() || busy} aria-label={quotaUsed ? 'Send (paid message)' : 'Send'}><Send /></button>
+                {quotaUsed && canType && !onWebsite && <span className="pill warning" title="The free 1,000 messages for this month are used; Meta charges for this one">paid</span>}
+                <button className="btn icon-btn" disabled={!canType || !text.trim() || busy} aria-label={quotaUsed && !onWebsite ? 'Send (paid message)' : 'Send'}><Send /></button>
               </form>
             </>
           )}
         </div>
-      </div>
+      </div>}
       <ConfirmDialog open={confirmBlock} onClose={() => setConfirmBlock(false)} onConfirm={() => setBlocked(true)} title={`Block ${name}?`} confirmLabel="Block customer" danger busy={busy}>
         <p className="m0">Their messages are kept but the bot never answers them. You can unblock any time.</p>
       </ConfirmDialog>
