@@ -85,8 +85,8 @@ hydrate — they look fine and respond to nothing. Fix: `rm -rf admin/.next` and
 
 ### Tests
 
-Vitest. Nearly all of it is the backend's; the admin has one file, for the Supabase relay
-(`npm run test -w @app/admin`). Test files sit next to their source as `*.test.ts`.
+Vitest. Nearly all of it is the backend's; the admin has two files, for the Supabase relay and for
+whose fault a missing answer is (`npm run test -w @app/admin`). Test files sit next to their source as `*.test.ts`.
 
 ```bash
 npm run test -w @app/backend                                   # all backend tests once
@@ -887,6 +887,12 @@ Rules that are easy to break:
   and two of them looked like "nothing happened". `apiJson()` shares concurrent identical GETs, and
   the Supabase config is cached per tab in `sessionStorage` `sk_cfg`.
   **`api()` never rejects** (since 2026-12-31): with no connection it answers 503 `OFFLINE`, and the shell shows a line.
+  **Slow internet is called that, and never by guess** (since 2027-01-01, [admin/lib/connection.ts](admin/lib/connection.ts)):
+  an answer 3 s late is checked against the portal's own `/healthz`; only when that is late too does the portal say "Your
+  internet is slow". Only a `TypeError` of `fetch` counts as no internet; any other failure is ours and says so. A GET through
+  `apiJson()` is asked again until the internet is back, a write never is. A request nobody waits for (a badge) passes
+  `{ priority: 'low' }`, or it brings the line up for somebody who clicked nothing. `/healthz` must stay free of backend and
+  database. A new `[id]` page needs a `loading.tsx` (`PageLoading`), or its click shows only the line at the top.
   A page that changes before the server has answered keeps what it showed and puts it back on a failure: "Verify" once
   showed an unpaid order as Paid. A list that could not be read stays empty of rows, never "no orders yet".
 - **The browser never calls `supabase.co`** (since 2026-12-29): a Jazz line could not reach it, so a

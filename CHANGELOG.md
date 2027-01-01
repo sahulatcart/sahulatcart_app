@@ -2,6 +2,36 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2027-01-01 — Portal: a click answers at once, and slow internet is called that (not deployed)
+
+**Asked:** right after the website bot went live, "Open" on an order did nothing for 7 seconds and pages took 3 to 4; on
+the second try all was quick. Then: if the merchant's internet is the cause, say so, and do not let it look like our server.
+
+**Measured first**, in the owner's own Chrome on live: most pages 0.4 to 0.6 s, an order 0.9 to 1.4 s. The 7 s did not
+happen again. The likely cause is the deploy itself: an open tab has the old build, so Next loads the whole portal again
+at the next click, and until its files are there the page was empty.
+
+**Changed**
+- Order page: one read, then five together, instead of six in a row. With 0.1 s a trip (live: 0.1): 766 ms to 327 ms.
+- A line along the top from the click until the next page is there; grey boxes at once for an order, a product and a
+  shop (`loading.tsx`); "Loading your dashboard…" in the HTML itself instead of an empty first screen.
+- `admin/lib/connection.ts` decides whose fault it is. An answer 3 s late is checked against `/healthz` of the portal:
+  late as well means "Your internet is slow", quick means it is us, and nothing is said about the internet.
+- No internet: the portal stays open, says so, and carries on by itself when it is back. Nothing is sent twice.
+
+**What the tests in the browser found, and no unit test would have**
+- A click without internet left the portal for Chrome's "This site can't be reached", which reads as our fault. Next
+  gives up on the first failed try, so its request for the next page is now held (`keepAskingForPages()`).
+- The first version of the slow line blinked between the requests of one page, and came for the badge in the menu.
+- A failed start was kept: one bad answer to `/api/v1/config` broke every request of that tab until a reload.
+- An `error.tsx` for a page file that does not arrive was written and removed: Next loads the page again by itself.
+- The Browser pane runs no animation while it is hidden, so a line that fades in by CSS looks broken there.
+
+**Left:** after a deploy the first click still loads the portal again; it only no longer looks dead. Logging out without
+internet keeps the login on the device (supabase-js keeps it when its logout call fails; not new).
+**Checked:** 1,024 backend and 32 portal tests, lint, both typechecks, production build; slow, dropped and healthy lines
+simulated in front of it. **Not checked:** a real slow line, a phone.
+
 ## 2026-12-31 — Website chat: three testers who had never seen it, about 75 fixes (not deployed)
 
 **Asked:** test the web bot again from the start with two or three agents that know nothing about it; they write test

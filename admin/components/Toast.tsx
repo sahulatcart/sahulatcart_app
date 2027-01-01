@@ -1,6 +1,7 @@
 'use client';
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { CheckCircle2, Info, XCircle } from 'lucide-react';
+import ConnectionStatus from './ConnectionStatus';
 
 type Kind = 'success' | 'error' | 'info';
 /** An optional action on the toast, e.g. Undo after a reversible write (console, 2026-10-14). */
@@ -24,6 +25,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       {/* Live region: screen readers announce each toast as it appears. */}
       <div className="toasts" role="status" aria-live="polite">
+        <ConnectionStatus />
         {items.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`}>
             {t.kind === 'success' ? <CheckCircle2 aria-hidden /> : t.kind === 'error' ? <XCircle aria-hidden /> : <Info aria-hidden />}
