@@ -139,13 +139,16 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     const { id } = req.params as { id: string };
     const order = await db.from('orders').select('*').eq('id', id).eq('merchant_id', mid).maybeSingle();
     if (!order.data) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'order not found' } });
-    const items = await db.from('order_items').select('name_snapshot, quantity, unit_price, discount, line_total').eq('order_id', id);
-    const payment = await db.from('payments').select('method, amount, status, screenshot_url, claimed_at, verified_at').eq('order_id', id).maybeSingle();
-    const claims = await db.from('payment_claims').select('status, amount, rejection_reason, claimed_at').eq('order_id', id).order('created_at', { ascending: false });
-    // P4: the stage history drives the stepper on the order page.
-    const history = await db.from('order_status_history').select('from_status, to_status, changed_by, note, created_at').eq('order_id', id).order('created_at', { ascending: true });
-    // M4: the buyer's 24-hour window decides whether a confirmation is free (free-form) or a paid template.
-    const conv = order.data.conversation_id ? await db.from('conversations').select('window_expires_at, channel, site').eq('id', order.data.conversation_id).maybeSingle() : null;
+    // Together, not one after another: each is a trip of 0.1 s to the database.
+    const [items, payment, claims, history, conv] = await Promise.all([
+      db.from('order_items').select('name_snapshot, quantity, unit_price, discount, line_total').eq('order_id', id),
+      db.from('payments').select('method, amount, status, screenshot_url, claimed_at, verified_at').eq('order_id', id).maybeSingle(),
+      db.from('payment_claims').select('status, amount, rejection_reason, claimed_at').eq('order_id', id).order('created_at', { ascending: false }),
+      // P4: the stage history drives the stepper on the order page.
+      db.from('order_status_history').select('from_status, to_status, changed_by, note, created_at').eq('order_id', id).order('created_at', { ascending: true }),
+      // M4: the buyer's 24-hour window decides whether a confirmation is free (free-form) or a paid template.
+      order.data.conversation_id ? db.from('conversations').select('window_expires_at, channel, site').eq('id', order.data.conversation_id).maybeSingle() : null,
+    ]);
     return reply.send({
       order: order.data,
       items: items.data ?? [],

@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { AlertTriangle, Ban, CheckCircle2, ChevronDown, CircleDashed, MessagesSquare, Package, PlayCircle, ShoppingBag, SlidersHorizontal } from 'lucide-react';
 import AppShell, { BackLink, PageHead, PaymentPill, Pill, StatusPill, humanize } from '../../../../components/AppShell';
+import PageLoading from '../../../../components/PageLoading';
 import Dialog from '../../../../components/Dialog';
 import { api, apiError, apiJson, dt, rs } from '../../../../lib/api';
 import { fileUrl } from '../../../../lib/format';
@@ -128,7 +129,7 @@ export default function PlatformShop() {
   }
 
   if (failed) return <AppShell variant="platform"><BackLink href="/platform" label="Shops" /><div className="card"><div className="empty"><div className="display">Could not open this shop</div><div className="hint">{failed}</div><div className="action"><button type="button" className="btn ghost sm" onClick={load}>Try again</button></div></div></div></AppShell>;
-  if (!d) return <AppShell variant="platform"><BackLink href="/platform" label="Shops" /><div className="skeleton" style={{ height: 40, width: 260, marginBottom: 20 }} /><div className="skeleton" style={{ height: 64, marginBottom: 20 }} /><div className="skeleton" style={{ height: 240 }} /></AppShell>;
+  if (!d) return <PageLoading variant="platform" />;
 
   const m = d.merchant;
   const s = (m.settings ?? {}) as { botEnabled?: boolean; codEnabled?: boolean; defaultDeliveryCharge?: number; afterFreeQuota?: string; unpaidExpiryHours?: number; websiteChat?: { enabled?: boolean }; suspension?: { reason?: string; at?: string; by?: string } };

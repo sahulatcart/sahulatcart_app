@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { ImagePlus, Loader2, Plus, Save, Sparkles, Trash2 } from 'lucide-react';
 import AppShell, { BackLink, PageHead } from '../../../components/AppShell';
+import PageLoading from '../../../components/PageLoading';
 import { api, apiError, apiJson } from '../../../lib/api';
 import { fileUrl, numBox } from '../../../lib/format';
 import { useToast } from '../../../components/Toast';
@@ -91,7 +92,7 @@ export default function ProductDetail() {
     } finally { setBusy(null); }
   }
 
-  if (!d) return <AppShell><div className="skeleton" style={{ height: 40, width: 280, marginBottom: 20 }} /><div className="split"><div className="skeleton" style={{ height: 320 }} /><div className="skeleton" style={{ height: 320 }} /></div></AppShell>;
+  if (!d) return <PageLoading />;
   const p = d.product;
   const setAttr = (i: number, patch: Partial<{ k: string; v: string }>) => setAttrs(attrs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
 

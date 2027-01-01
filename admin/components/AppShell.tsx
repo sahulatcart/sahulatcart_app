@@ -2,8 +2,9 @@
 import { usePathname, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Activity, ArrowLeft, ArrowLeftRight, BarChart3, Bell, CreditCard, Globe, Inbox, LayoutDashboard, Lock, LogOut, Menu, MessagesSquare, Package, ScrollText, Settings, ShieldCheck, ShoppingBag, Store, X, type LucideIcon } from 'lucide-react';
+import { Activity, ArrowLeft, ArrowLeftRight, BarChart3, Bell, CreditCard, Globe, Inbox, LayoutDashboard, Loader2, Lock, LogOut, Menu, MessagesSquare, Package, ScrollText, Settings, ShieldCheck, ShoppingBag, Store, X, type LucideIcon } from 'lucide-react';
 import { api, apiJson, hasSession, signOut } from '../lib/api';
+import { beforeRetry, tell, useConnection, type Connection } from '../lib/connection';
 import { disablePush } from '../lib/push';
 import Wordmark from '../components/Wordmark';
 import ThemeToggle from './ThemeToggle';
@@ -13,6 +14,8 @@ const PRODUCT_NAME = process.env.NEXT_PUBLIC_PRODUCT_NAME || 'Sahulatcart';
 /** The website bot's page: with a lock for a shop that does not have it, and not at all while the founders do not show it. Remembered between pages, so it does not blink on each one. */
 const WEBSITE = '/website';
 let websiteView: WebsiteView = 'hidden';
+/** Also remembered: every page has its own shell, and each one was blank until the login had been looked up again. */
+let loggedIn = false;
 // Two groups: daily operations first, shop setup second.
 const NAV: { section: string; items: { href: string; label: string; Icon: LucideIcon }[] }[] = [
   {
@@ -57,7 +60,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
   const router = useRouter();
   const pathname = usePathname();
   const platform = variant === 'platform';
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(loggedIn);
   const [open, setOpen] = useState(false);
   const [unread, setUnread] = useState(0);
   const [platformAdmin, setPlatformAdmin] = useState(false);
@@ -65,15 +68,14 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
   const [platformUnread, setPlatformUnread] = useState(0);
   const [suspension, setSuspension] = useState<string | null>(null);
   const [website, setWebsite] = useState(websiteView);
-  const [unreachable, setUnreachable] = useState(false);
-  useEffect(() => {
-    const on = (e: Event) => setUnreachable(!(e as CustomEvent<boolean>).detail);
-    window.addEventListener('server-reached', on);
-    return () => window.removeEventListener('server-reached', on);
-  }, []);
+  const conn = useConnection();
 
   useEffect(() => {
-    hasSession().then((ok) => { if (!ok) router.replace('/login'); else setReady(true); });
+    const look = (): Promise<void> => hasSession().then(
+      (ok) => { loggedIn = ok; if (!ok) router.replace('/login'); else setReady(true); },
+      (e) => { tell(e instanceof TypeError ? 'offline' : 'server'); return beforeRetry().then(look); }, // not read is not "logged out"
+    );
+    void look();
   }, [router]);
   useEffect(() => { setOpen(false); }, [pathname]);
   // Close the mobile drawer with Escape.
@@ -86,7 +88,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
   // Unread badge: cheap count poll, plus an instant refresh when a page marks them read.
   useEffect(() => {
     if (!ready || platform) return;
-    const load = () => apiJson<{ unread: number }>('/api/v1/admin/notifications?count=1').then((r) => setUnread(r.unread)).catch(() => {});
+    const load = () => apiJson<{ unread: number }>('/api/v1/admin/notifications?count=1', { priority: 'low' }).then((r) => setUnread(r.unread)).catch(() => {});
     load();
     const t = setInterval(load, 30_000);
     window.addEventListener('notifications', load);
@@ -95,7 +97,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
   // U2: the founders' inbox count on the console's Inbox link, refreshed when the inbox page marks rows read.
   useEffect(() => {
     if (!ready || !platform || !platformAdmin) return;
-    const load = () => apiJson<{ unread: number }>('/api/v1/platform/inbox?count=1').then((r) => setPlatformUnread(r.unread)).catch(() => {});
+    const load = () => apiJson<{ unread: number }>('/api/v1/platform/inbox?count=1', { priority: 'low' }).then((r) => setPlatformUnread(r.unread)).catch(() => {});
     load();
     const t = setInterval(load, 30_000);
     window.addEventListener('platform-inbox', load);
@@ -108,7 +110,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
     // Only a 403 means "not a platform admin". A network blip, a 429 or a 5xx says nothing about who
     // this is, so the console keeps its page instead of bouncing a founder to the merchant side (the
     // backend guards every console route anyway). A 401 is handled inside api(): back to /login.
-    api('/api/v1/platform/me')
+    api('/api/v1/platform/me', { priority: 'low' })
       .then(async (r) => {
         if (r.ok) {
           const me = (await r.json()) as { isPlatformAdmin?: boolean; merchantId?: string | null };
@@ -121,7 +123,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
       })
       .catch(() => { /* network error: not an answer about who this is; leave things as they are */ });
     if (!platform) {
-      apiJson<{ websiteBot?: WebsiteView; merchant?: { status?: string; settings?: { suspension?: { reason?: string } } } }>('/api/v1/admin/me')
+      apiJson<{ websiteBot?: WebsiteView; merchant?: { status?: string; settings?: { suspension?: { reason?: string } } } }>('/api/v1/admin/me', { priority: 'low' })
         .then((r) => {
           setSuspension(r.merchant?.status === 'suspended' ? (r.merchant.settings?.suspension?.reason ?? 'no reason given') : null);
           setWebsite(websiteView = r.websiteBot ?? 'hidden');
@@ -129,11 +131,11 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
         .catch(() => {});
     }
   }, [ready, platform, router]);
-  if (!ready) return null;
+  if (!ready) return <Starting conn={conn} />;
 
   // Logging out also forgets this device's push subscription: on a shared phone the next person must
   // not keep getting this shop's orders (review P3-9). Push errors never block the logout.
-  const logout = async () => { await disablePush().catch(() => {}); await signOut(); router.replace('/login'); };
+  const logout = async () => { await disablePush().catch(() => {}); await signOut(); loggedIn = false; router.replace('/login'); };
 
   return (
     <div className="shell" data-area={variant}>
@@ -217,12 +219,37 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
           )}
         </header>
         <main id="main" className="content" tabIndex={-1}>
-          {unreachable && <div className="status-strip warning mb-2" role="alert"><span><span className="strong block">We cannot reach the server right now</span><span className="hint">What you see may be old, and nothing can be saved. This line goes away by itself.</span></span><button type="button" className="btn ghost sm" onClick={() => window.location.reload()}>Try again</button></div>}
+          {(conn === 'offline' || conn === 'server') && (
+            <div className="status-strip warning mb-2" role="alert">
+              <span>
+                <span className="strong block">{conn === 'offline' ? 'Your internet connection dropped' : 'Our server is not answering right now'}</span>
+                <span className="hint">{conn === 'offline' ? 'Check your Wi-Fi or mobile data. Nothing can be saved until it is back; then this page carries on by itself.' : 'Your internet is fine. What you see may be old, and nothing can be saved. This line goes away by itself.'}</span>
+              </span>
+              {/* Not while the internet is gone: loading again would leave the portal for the browser's own error page. */}
+              {conn === 'server' && <button type="button" className="btn ghost sm" onClick={() => window.location.reload()}>Try again</button>}
+            </div>
+          )}
           {suspension && <div className="callout" role="alert" style={{ marginBottom: 16, borderColor: 'var(--danger-border)', background: 'var(--danger-tint)' }}><div className="strong">This shop is suspended.</div><div className="hint">Reason: {suspension}. The bot is not replying and the portal is read-only. Contact support to resolve this.</div></div>}
           {children}
         </main>
       </div>
     </div>
+  );
+}
+
+/**
+ * The first thing on the screen. It is in the HTML already, so it shows while the portal's own files are still
+ * on their way; the page was empty until then. That is also why the word about slow internet comes by CSS, late.
+ */
+function Starting({ conn }: { conn: Connection }) {
+  return (
+    <main className="starting" role="status">
+      <Loader2 className="spin" aria-hidden />
+      <div className="strong">Loading your dashboard…</div>
+      {conn === 'offline' ? <div className="hint">Your internet connection dropped. Check your Wi-Fi or mobile data; this page carries on by itself.</div>
+        : conn === 'server' ? <div className="hint">Our server is not answering right now. Your internet is fine, and we keep trying.</div>
+          : <div className="hint late">This is taking long. Your internet may be slow, please wait.</div>}
+    </main>
   );
 }
 

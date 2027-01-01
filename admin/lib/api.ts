@@ -1,19 +1,26 @@
 // API client — same-origin (/api proxied to backend). Auth = Supabase JWT (Bearer).
+import { beforeRetry, tell, watch } from './connection';
 import { accessToken, getSupabase } from './supabase';
 
-/** What a page gets when the server was not reached: an answer like any other failure, so that no page forgets it. "Verify" once showed an order as paid while nothing had been saved. */
-const offline = (): Response => Response.json({ error: { code: 'OFFLINE', message: 'No connection, so nothing was saved. Check your internet and try again.' } }, { status: 503 });
-/** AppShell shows a line while the server cannot be reached. */
-const reached = (ok: boolean) => window.dispatchEvent(new CustomEvent('server-reached', { detail: ok }));
+/**
+ * What a page gets when no answer came: one like any other failure, so that no page forgets it. "Verify" once
+ * showed an order as paid while nothing had been saved. fetch() throws a TypeError when the request did not
+ * get through; anything else went wrong on our side, and is not blamed on the visitor's internet.
+ */
+const noAnswer = (e: unknown): Response => (e instanceof TypeError
+  ? Response.json({ error: { code: 'OFFLINE', message: 'Your internet connection dropped, so nothing was saved. Check your internet and try again.' } }, { status: 503 })
+  : Response.json({ error: { code: 'PROXY', message: 'Our server is not answering. Try again in a minute.' } }, { status: 502 }));
 
 export async function api(path: string, opts: RequestInit = {}): Promise<Response> {
-  const res = await call(path, opts).catch(offline);
-  if (typeof window !== 'undefined') {
-    const code = res.status === 502 || res.status === 503 ? ((await res.clone().json().catch(() => null)) as { error?: { code?: string } } | null)?.error?.code : null;
-    reached(code !== 'OFFLINE' && code !== 'PROXY');
-  }
+  // priority 'low' is for what nobody waits for, such as the badge in the menu: no word about slow internet for that.
+  const answer = call(path, opts);
+  const res = await (opts.priority === 'low' ? answer : watch(answer)).catch(noAnswer);
+  const code = await failure(res);
+  tell(code === 'OFFLINE' ? 'offline' : code === 'PROXY' ? 'server' : 'ok'); // AppShell shows a line for either
   return res;
 }
+const failure = async (res: Response): Promise<string | undefined> => (res.status === 502 || res.status === 503
+  ? ((await res.clone().json().catch(() => null)) as { error?: { code?: string } } | null)?.error?.code : undefined);
 
 async function call(path: string, opts: RequestInit): Promise<Response> {
   const token = await accessToken();
@@ -135,7 +142,12 @@ export function apiJson<T = unknown>(path: string, opts?: RequestInit): Promise<
 }
 const inflight = new Map<string, Promise<unknown>>();
 async function fetchJson<T>(path: string, opts?: RequestInit): Promise<T> {
-  const r = await api(path, opts);
+  let r = await api(path, opts);
+  // A read is asked again until the internet is back, or the page would keep its grey boxes for good. Never a write.
+  while ((opts?.method ?? 'GET').toUpperCase() === 'GET' && (await failure(r)) === 'OFFLINE') {
+    await beforeRetry();
+    r = await api(path, opts);
+  }
   if (!r.ok) throw new Error(await apiError(r));
   return r.json() as Promise<T>;
 }

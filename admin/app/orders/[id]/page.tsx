@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { Banknote, Check, Image as ImageIcon, MapPin, MessageCircle, Package, PackageCheck, Phone, Truck, User, X } from 'lucide-react';
 import AppShell, { BackLink, PageHead, PaymentPill, StatusPill, humanize } from '../../../components/AppShell';
+import PageLoading from '../../../components/PageLoading';
 import { api, apiError, apiJson, dt, rs } from '../../../lib/api';
 import { fileUrl } from '../../../lib/format';
 import { useToast } from '../../../components/Toast';
@@ -75,7 +76,7 @@ export default function OrderDetail() {
     if (r.url) setShot(fileUrl(r.url)); else toast('No stored screenshot for this order', 'error');
   }
 
-  if (!d) return <AppShell><div className="skeleton" style={{ height: 40, width: 260, marginBottom: 20 }} /><div className="split"><div className="skeleton" style={{ height: 260 }} /><div className="skeleton" style={{ height: 200 }} /></div></AppShell>;
+  if (!d) return <PageLoading />;
   const o = d.order;
   const claimed = o.payment_status === 'claimed';
   const where = d.website ? 'in the chat on your website' : 'on WhatsApp';

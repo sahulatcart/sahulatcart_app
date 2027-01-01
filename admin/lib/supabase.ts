@@ -1,5 +1,6 @@
 'use client';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { watch } from './connection';
 
 // The publishable anon key is fetched from the backend at RUNTIME (via /api/v1/config through the
 // proxy) so nothing depends on build-time NEXT_PUBLIC vars. The browser never talks to supabase.co
@@ -14,13 +15,17 @@ export function getSupabase(): Promise<SupabaseClient> {
       let cfg: { supabaseAnonKey: string } | null = null;
       try { cfg = JSON.parse(sessionStorage.getItem('sk_cfg') || 'null'); } catch { /* storage blocked */ }
       if (!cfg?.supabaseAnonKey) {
-        cfg = (await fetch('/api/v1/config').then((r) => r.json())) as { supabaseAnonKey: string };
+        const r = await fetch('/api/v1/config');
+        if (!r.ok) throw new Error(`config: ${r.status}`);
+        cfg = (await r.json()) as { supabaseAnonKey: string };
         try { sessionStorage.setItem('sk_cfg', JSON.stringify({ supabaseAnonKey: cfg.supabaseAnonKey })); } catch { /* storage blocked */ }
       }
       return createClient(`${window.location.origin}/sb`, cfg.supabaseAnonKey, {
         auth: { persistSession: true, autoRefreshToken: true, storageKey: 'sk_auth' },
+        global: { fetch: (input, init) => watch(fetch(input, init)) },
       });
     })();
+    clientPromise.catch(() => { clientPromise = undefined; }); // a failed start is tried again, not kept until the next reload
   }
   return clientPromise;
 }

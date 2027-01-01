@@ -640,6 +640,13 @@ input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; padding: 0; m
 .toast.info svg { color: #8FD6C8; }
 @keyframes slidein { from { transform: translateY(8px); opacity: 0; } }
 @media (max-width: 600px) { .toasts { left: 16px; right: 16px; bottom: 16px; max-width: none; } }
+/* Before the portal's own files are there (AppShell). The line about slow internet comes after 4 s, without JavaScript. */
+.starting { min-height: 80vh; display: grid; place-content: center; justify-items: center; gap: 6px; padding: 20px; text-align: center; }
+.starting .spin { color: var(--brand); margin-bottom: 6px; }
+.starting .late { animation: fade .3s 4s both; }
+/* After a click, until the next page is there. It waits a moment, so a quick page does not make it blink. */
+.nav-progress { position: fixed; top: 0; left: 0; right: 0; height: 3px; background: var(--brand); transform-origin: left; animation: nav-progress 10s cubic-bezier(.1, .7, .1, 1) .15s both; }
+@keyframes nav-progress { from { transform: scaleX(0); } to { transform: scaleX(.92); } }
 
 /* ── Modal ─────────────────────────────────────────────────── */
 .modal-scrim { position: fixed; inset: 0; background: rgba(10, 13, 19, .55); z-index: 60; display: grid; place-items: center; padding: 20px; animation: fade var(--t) var(--ease); }
