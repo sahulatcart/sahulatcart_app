@@ -2,6 +2,20 @@
 
 A running, reverse-chronological log of work on this project: what changed, why, and what was left open.
 
+## 2027-01-01 — Portal: "Log out" asks first, and always logs out (not deployed)
+
+**Asked:** one tap on "Log out" logged the merchant out at once; ask "are you sure" first.
+
+- The shell's "Log out", for merchants and the console, asks through `ConfirmDialog`. It says what is easy to miss:
+  supabase-js logs out **every** device of that login, not only this one. That is how it always was.
+- **Logging out without internet did not log out.** supabase-js keeps the login when its call to the login service fails,
+  so the next person on a shared phone could open the shop. `signOut()` gives the servers 5 s and then removes the login
+  from the device whatever came of it. The login page cannot load without internet, so the shop is taken off the screen at once.
+  The other devices stay logged in then, because nobody could be told.
+- Found because the demo's made-up login service answers a logout with 404, and the login was still there afterwards.
+
+**Checked:** 36 portal tests (4 new), and in the browser: cancel, yes, yes without internet, a phone's width, the console.
+
 ## 2027-01-01 — Portal: a click answers at once, and slow internet is called that (not deployed)
 
 **Asked:** right after the website bot went live, "Open" on an order did nothing for 7 seconds and pages took 3 to 4; on

@@ -161,8 +161,14 @@ export async function signIn(email: string, password: string): Promise<true | st
   return notTheirFault(error) ?? 'Wrong email or password.';
 }
 
-export async function signOut(): Promise<void> {
-  await (await getSupabase()).auth.signOut();
+/**
+ * `first` still needs the login. The servers get 5 s, then this device forgets the login whatever came of it:
+ * supabase-js keeps it when its call fails, so without internet "Log out" left the shop open on a shared phone.
+ */
+export async function signOut(first: () => Promise<void>): Promise<void> {
+  const told = first().catch(() => {}).then(getSupabase).then((sb) => sb.auth.signOut());
+  await Promise.race([told, new Promise((r) => setTimeout(r, 5_000))]).catch(() => {});
+  try { localStorage.removeItem('sk_auth'); } catch { /* storage blocked */ }
 }
 
 export async function hasSession(): Promise<boolean> {

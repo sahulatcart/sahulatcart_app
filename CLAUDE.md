@@ -85,8 +85,8 @@ hydrate — they look fine and respond to nothing. Fix: `rm -rf admin/.next` and
 
 ### Tests
 
-Vitest. Nearly all of it is the backend's; the admin has two files, for the Supabase relay and for
-whose fault a missing answer is (`npm run test -w @app/admin`). Test files sit next to their source as `*.test.ts`.
+Vitest. Nearly all of it is the backend's; the admin has three files, for the Supabase relay,
+logging out, and whose fault a missing answer is (`npm run test -w @app/admin`). Test files sit next to their source as `*.test.ts`.
 
 ```bash
 npm run test -w @app/backend                                   # all backend tests once
@@ -893,6 +893,7 @@ Rules that are easy to break:
   `apiJson()` is asked again until the internet is back, a write never is. A request nobody waits for (a badge) passes
   `{ priority: 'low' }`, or it brings the line up for somebody who clicked nothing. `/healthz` must stay free of backend and
   database. A new `[id]` page needs a `loading.tsx` (`PageLoading`), or its click shows only the line at the top.
+  **Log out only through `signOut()`** there: supabase-js keeps the login on the device when its own call fails.
   A page that changes before the server has answered keeps what it showed and puts it back on a failure: "Verify" once
   showed an unpaid order as Paid. A list that could not be read stays empty of rows, never "no orders yet".
 - **The browser never calls `supabase.co`** (since 2026-12-29): a Jazz line could not reach it, so a
