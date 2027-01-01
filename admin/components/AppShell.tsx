@@ -7,6 +7,7 @@ import { api, apiJson, hasSession, signOut } from '../lib/api';
 import { beforeRetry, tell, useConnection, type Connection } from '../lib/connection';
 import { disablePush } from '../lib/push';
 import Wordmark from '../components/Wordmark';
+import { ConfirmDialog } from './Dialog';
 import ThemeToggle from './ThemeToggle';
 import type { WebsiteView } from './WebsiteBotLocked';
 
@@ -68,6 +69,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
   const [platformUnread, setPlatformUnread] = useState(0);
   const [suspension, setSuspension] = useState<string | null>(null);
   const [website, setWebsite] = useState(websiteView);
+  const [leaving, setLeaving] = useState<'ask' | 'busy' | null>(null);
   const conn = useConnection();
 
   useEffect(() => {
@@ -135,7 +137,13 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
 
   // Logging out also forgets this device's push subscription: on a shared phone the next person must
   // not keep getting this shop's orders (review P3-9). Push errors never block the logout.
-  const logout = async () => { await disablePush().catch(() => {}); await signOut(); loggedIn = false; router.replace('/login'); };
+  const logout = async () => {
+    setLeaving('busy');
+    await signOut(disablePush);
+    loggedIn = false;
+    setReady(false); // without internet the login page has to wait, and the shop must not stay on the screen
+    router.replace('/login');
+  };
 
   return (
     <div className="shell" data-area={variant}>
@@ -195,7 +203,7 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
           {!platform && platformAdmin && <Link href="/platform" className="nav-link"><ArrowLeftRight aria-hidden /> Switch to console</Link>}
           {platform && hasShop && <Link href="/" className="nav-link"><ArrowLeftRight aria-hidden /> Switch to my shop</Link>}
           <div className="foot-row">
-            <button className="nav-link" onClick={logout}><LogOut aria-hidden /> Log out</button>
+            <button className="nav-link" onClick={() => { router.prefetch('/login'); setLeaving('ask'); }}><LogOut aria-hidden /> Log out</button>
             <ThemeToggle />
           </div>
         </div>
@@ -233,6 +241,9 @@ export default function AppShell({ children, variant = 'merchant' }: { children:
           {children}
         </main>
       </div>
+      <ConfirmDialog open={!!leaving} onClose={() => setLeaving(null)} onConfirm={logout} busy={leaving === 'busy'} title="Are you sure you want to log out?" confirmLabel={leaving === 'busy' ? 'Logging out…' : 'Yes, log out'}>
+        <p className="m0">You will need your email and password to log in again. Your other phones and computers are logged out too.</p>
+      </ConfirmDialog>
     </div>
   );
 }
@@ -245,7 +256,7 @@ function Starting({ conn }: { conn: Connection }) {
   return (
     <main className="starting" role="status">
       <Loader2 className="spin" aria-hidden />
-      <div className="strong">Loading your dashboard…</div>
+      <div className="strong">Loading…</div>
       {conn === 'offline' ? <div className="hint">Your internet connection dropped. Check your Wi-Fi or mobile data; this page carries on by itself.</div>
         : conn === 'server' ? <div className="hint">Our server is not answering right now. Your internet is fine, and we keep trying.</div>
           : <div className="hint late">This is taking long. Your internet may be slow, please wait.</div>}
